@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nginx-trafficlight"
+version = "0.1.0"
+description = "Semantic diff for nginx configs: see which requests route differently before you deploy, and find unreachable locations."
+readme = "README.md"
+keywords = ["nginx", "ingress-nginx", "config", "diff", "routing", "ci"]
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Romatrix Labs" }]
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Networking",
+]
+dependencies = [
+    "crossplane>=0.5.8",
+]
+
+[project.urls]
+Homepage = "https://github.com/romatrix-labs/trafficlight"
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+routesim = "routesim.cli_core:main"
+trafficlight = "routesim.trafficlight:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

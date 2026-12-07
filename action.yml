@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Romatrix Labs
+name: Trafficlight behavioural diff
+description: >-
+  Prove that a proposed nginx configuration routes every request the same way
+  the one it replaces does, and fail the check when it does not.
+author: Romatrix Labs
+branding:
+  icon: git-merge
+  color: yellow
+
+inputs:
+  before:
+    description: >-
+      The configuration in production today. Defaults to the merge base's copy
+      of `after`, checked out into a temporary file.
+    required: false
+    default: ""
+  after:
+    description: The proposed configuration.
+    required: true
+  gate:
+    description: >-
+      Fail the check when a finding is this severe or worse:
+      none | critical | high | medium | low.
+    required: false
+    default: high
+  limit:
+    description: Cap the generated request corpus at this many requests.
+    required: false
+    default: "4000"
+  report:
+    description: Where to write the JSON report. Empty to skip.
+    required: false
+    default: trafficlight-report.json
+
+outputs:
+  verdict:
+    description: '"equivalent-over-corpus" or "divergent".'
+    value: ${{ steps.diff.outputs.verdict }}
+  findings:
+    description: Number of classified divergences.
+    value: ${{ steps.diff.outputs.findings }}
+  coverage:
+    description: Percentage of match edges the corpus reached.
+    value: ${{ steps.diff.outputs.coverage }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      # Third-party actions are pinned to a commit, not a movable tag.
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+      with:
+        python-version: "3.11"
+
+    - name: Install trafficlight
+      shell: bash
+      # From this action's own checkout, at exactly the version the workflow
+      # pinned -- not from a package index, where a name can change hands.
+      run: pip install --quiet "$GITHUB_ACTION_PATH"
+
+    - name: Resolve the baseline configuration
+      id: baseline
+      shell: bash
+      # Inputs reach the script as environment variables, never pasted into
+      # its text: a value such as a file name taken from a pull request would
+      # otherwise be executed as shell code.
+      env:
+        INPUT_BEFORE: ${{ inputs.before }}
+        INPUT_AFTER: ${{ inputs.after }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        set -euo pipefail
+        if [ -n "$INPUT_BEFORE" ]; then
+          echo "path=$INPUT_BEFORE" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # No baseline given: compare against the merge base's copy of the same
+        # file. This is the common case on a pull request, and getting it wrong
+        # (comparing against the branch tip) would make the gate compare a
+        # config with itself and pass silently.
+        base="$BASE_SHA"
+        if [ -z "$base" ]; then
+          echo "::error::no 'before' input and no pull-request base to diff against"
+          exit 2
+        fi
+        tmp="$(mktemp --suffix=.conf)"
+        git show "$base:$INPUT_AFTER" > "$tmp"
+        echo "path=$tmp" >> "$GITHUB_OUTPUT"
+
+    - name: Behavioural diff
+      id: diff
+      shell: bash
+      env:
+        INPUT_AFTER: ${{ inputs.after }}
+        INPUT_REPORT: ${{ inputs.report }}
+        INPUT_GATE: ${{ inputs.gate }}
+        INPUT_LIMIT: ${{ inputs.limit }}
+        BASELINE_PATH: ${{ steps.baseline.outputs.path }}
+      run: |
+        set -uo pipefail
+        report="$INPUT_REPORT"
+        args=(diff "$BASELINE_PATH" "$INPUT_AFTER"
+              --gate "$INPUT_GATE" --limit "$INPUT_LIMIT")
+
+        # Human output goes to the log; the JSON report is the artifact. Running
+        # twice is cheap -- the evaluator is CPU-only and deterministic, so the
+        # two runs cannot disagree.
+        trafficlight "${args[@]}" | tee /dev/stderr
+        status=${PIPESTATUS[0]}
+
+        if [ -n "$report" ]; then
+          trafficlight "${args[@]}" --json > "$report"
+          # jq, not an inline Python heredoc: this runs inside a YAML block
+          # scalar, where a heredoc terminator cannot be indented and an
+          # un-indented continuation line silently ends the block.
+          {
+            echo "verdict=$(jq -r .verdict "$report")"
+            echo "findings=$(jq -r '.findings | length' "$report")"
+            echo "coverage=$(jq -r .coverage.percent "$report")"
+          } >> "$GITHUB_OUTPUT"
+        fi
+        exit "$status"
+
+    - name: Upload the report
+      if: always() && inputs.report != ''
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      with:
+        name: trafficlight-report
+        path: ${{ inputs.report }}
+        if-no-files-found: ignore

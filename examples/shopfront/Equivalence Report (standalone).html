@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Equivalence report — shopfront (EQV-2026-1206-EA30)</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;700&family=Barlow+Condensed:wght@400;600&display=swap');
+:root{
+  --color-text:#1d1f20;
+  --color-neutral-100:#f5f5f8; --color-neutral-200:#e7e7ea;
+  --color-neutral-300:#d4d4d7; --color-neutral-400:#b7b7ba;
+  --color-neutral-500:#98989b; --color-neutral-600:#7a7a7d;
+  --color-neutral-700:#5d5d60; --color-neutral-800:#424244;
+  --color-neutral-900:#2b2b2d;
+  --color-accent-700:#416180; --color-accent-900:#1d2d3d;
+  --color-divider:color-mix(in srgb,#1d1f20 16%, transparent);
+  --font-heading:"Barlow Condensed",system-ui,sans-serif;
+  --font-body:"Barlow",system-ui,sans-serif;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{background:#f5f5f4}
+body{margin:0;color:var(--color-text);font-family:var(--font-body);
+     text-wrap:pretty}
+h1,h2,h3{text-wrap:balance}
+a{color:var(--color-accent-700)}
+a:hover{color:var(--color-accent-900)}
+
+/* the sheet: one flowing page, printed on the reader's own paper */
+.sheet{width:8.5in;max-width:100%;margin:32px auto;padding:0.6in;background:#fff;
+       box-shadow:0 2px 10px rgba(20,20,19,.12);border-radius:7px}
+.running-footer{margin-top:28px}
+
+/* blueprint frame (registration marks on the finding cards) */
+.blueprint{position:relative}
+.blueprint>.corner{position:absolute;width:11px;height:11px;
+  color:color-mix(in srgb,var(--color-text) 55%,transparent)}
+.blueprint>.corner::before,.blueprint>.corner::after{content:"";position:absolute;
+  background:currentColor}
+.blueprint>.corner::before{left:5px;top:0;width:1px;height:100%}
+.blueprint>.corner::after{top:5px;left:0;width:100%;height:1px}
+.blueprint>.corner.tl{top:-6px;left:-6px}
+.blueprint>.corner.tr{top:-6px;right:-6px}
+.blueprint>.corner.bl{bottom:-6px;left:-6px}
+.blueprint>.corner.br{bottom:-6px;right:-6px}
+
+@media print{
+  @page{margin:0.6in}
+  html{background:none}
+  .sheet{width:auto;margin:0;padding:0;box-shadow:none;border-radius:0}
+  .running-footer{position:fixed;bottom:0;left:0;right:0;margin:0}
+  h1,h2,h3{break-after:avoid}
+  pre,table,tr{break-inside:avoid}
+  p,li{orphans:3;widows:3}
+  thead{display:table-header-group}
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+</style>
+</head>
+<body>
+<div class="sheet">
+<div slot="footer" class="running-footer" style="display:flex;justify-content:space-between;align-items:baseline;border-top:1px solid var(--color-neutral-300);padding-top:6px;font-family:var(--font-body);font-size:9pt;color:var(--color-neutral-600);letter-spacing:0.04em;text-transform:uppercase">
+<span>shopfront · ingress-nginx → Gateway API</span>
+<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0">EQV-2026-1206-EA30 · CONFIDENTIAL</span>
+</div>
+
+<div style="display:flex;justify-content:space-between;align-items:baseline;border-bottom:2px solid var(--color-text);padding-bottom:8px;font-family:var(--font-body);font-size:9.5pt;letter-spacing:0.1em;text-transform:uppercase;color:var(--color-neutral-700)">
+<span>Behavioral equivalence verification</span>
+<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0">Report EQV-2026-1206-EA30</span>
+</div>
+
+<h1 style="font-family:var(--font-heading);font-size:30pt;line-height:1.05;font-weight:600;margin:14px 0 6px;letter-spacing:-0.01em;color:var(--color-text)">Ingress-nginx to Gateway API migration: shopfront</h1>
+<p style="font-family:var(--font-body);font-size:11.5pt;line-height:1.5;margin:0 0 18px;max-width:46em;color:var(--color-neutral-700)">Differential analysis of routing behavior between the retired ingress-nginx manifests and the Gateway API manifests that replaced them. Findings are derived by resolving a generated request cover against both configurations and comparing the outcomes — not by comparing the manifests.</p>
+
+<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:0;border:1px solid var(--color-neutral-400);break-inside:avoid;margin-bottom:22px">
+<div style="padding:10px 12px;border-right:1px solid var(--color-neutral-300);border-bottom:1px solid var(--color-neutral-300)">
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Legacy configuration</div>
+<div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10pt;color:var(--color-text)">01-legacy-ingress-nginx.yaml</div>
+</div>
+<div style="padding:10px 12px;border-right:1px solid var(--color-neutral-300);border-bottom:1px solid var(--color-neutral-300)">
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Migrated configuration</div>
+<div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10pt;color:var(--color-text)">02-migrated-gateway-api.yaml</div>
+</div>
+<div style="padding:10px 12px;border-bottom:1px solid var(--color-neutral-300)">
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Verification date</div>
+<div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10pt;color:var(--color-text)">2026-12-06</div>
+</div>
+<div style="padding:10px 12px;border-right:1px solid var(--color-neutral-300)">
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Request patterns evaluated</div>
+<div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14pt;color:var(--color-text)">197</div>
+</div>
+<div style="padding:10px 12px;border-right:1px solid var(--color-neutral-300)">
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Divergent patterns</div>
+<div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14pt;color:var(--color-text)">30 <span style="font-size:10pt;color:var(--color-neutral-600)">(15.2%)</span></div>
+</div>
+<div style="padding:10px 12px;">
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Findings</div>
+<div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14pt;color:var(--color-text)">6</div>
+</div>
+</div>
+
+<h2 style="font-family:var(--font-heading);font-size:16pt;font-weight:600;letter-spacing:0.02em;text-transform:uppercase;margin:0 0 10px;padding-bottom:5px;border-bottom:1px solid var(--color-text)">1 · Executive summary</h2>
+<div style="display:grid;grid-template-columns:auto 1fr;gap:20px;align-items:start;break-inside:avoid;margin-bottom:20px">
+<div style="border:2px solid #8f2318;padding:12px 18px;text-align:center;min-width:150px">
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.14em;text-transform:uppercase;color:var(--color-neutral-600)">Verdict</div>
+<div style="font-family:var(--font-heading);font-size:34pt;line-height:1;font-weight:700;color:#8f2318;margin:2px 0 4px">FAIL</div>
+<div style="font-family:var(--font-body);font-size:8.5pt;line-height:1.3;color:var(--color-neutral-700)">Not behaviorally<br>equivalent</div>
+</div>
+<div>
+<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px">
+<div style="border-left:4px solid #8f2318;background:#8f23180d;padding:6px 10px">
+<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:17pt;font-weight:600;color:#8f2318">1</span>
+<span style="font-family:var(--font-body);font-size:9pt;letter-spacing:0.1em;text-transform:uppercase;color:var(--color-neutral-700);margin-left:6px">Critical</span>
+</div>
+<div style="border-left:4px solid #96650f;background:#96650f0d;padding:6px 10px">
+<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:17pt;font-weight:600;color:#96650f">3</span>
+<span style="font-family:var(--font-body);font-size:9pt;letter-spacing:0.1em;text-transform:uppercase;color:var(--color-neutral-700);margin-left:6px">Warning</span>
+</div>
+<div style="border-left:4px solid var(--color-neutral-500);background:var(--color-neutral-200);padding:6px 10px">
+<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:17pt;font-weight:600;color:var(--color-neutral-700)">2</span>
+<span style="font-family:var(--font-body);font-size:9pt;letter-spacing:0.1em;text-transform:uppercase;color:var(--color-neutral-700);margin-left:6px">Informational</span>
+</div>
+</div>
+<p style="font-family:var(--font-body);font-size:11.5pt;line-height:1.55;margin:0;color:var(--color-text)">The migration is not behaviorally equivalent: capture-group rewrite emitted as a literal — <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5pt">GET /api/v2</span> resolves to <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5pt">api-svc 90% / api-svc-canary 10% → /</span> before the migration and <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5pt">api-svc 90% / api-svc-canary 10% → /$2</span> after (D1). A further 5 findings are recorded below.</p>
+</div>
+</div>
+
+<h2 style="font-family:var(--font-heading);font-size:16pt;font-weight:600;letter-spacing:0.02em;text-transform:uppercase;margin:0 0 10px;padding-bottom:5px;border-bottom:1px solid var(--color-text)">2 · Severity definitions</h2>
+<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px;break-inside:avoid;margin-bottom:14px">
+<div style="border-top:3px solid #8f2318;padding-top:8px">
+<div style="font-family:var(--font-heading);font-size:12pt;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#8f2318;margin-bottom:3px">Critical</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);font-size:10pt;line-height:1.45;margin:0">Production traffic is served incorrectly on the migrated configuration. Requires remediation before cutover.</p>
+</div>
+<div style="border-top:3px solid #96650f;padding-top:8px">
+<div style="font-family:var(--font-heading);font-size:12pt;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#96650f;margin-bottom:3px">Warning</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);font-size:10pt;line-height:1.45;margin:0">Matching or selection semantics changed. Traffic is still served, but not to the same destination or under the same conditions.</p>
+</div>
+<div style="border-top:3px solid var(--color-neutral-500);padding-top:8px">
+<div style="font-family:var(--font-heading);font-size:12pt;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:var(--color-neutral-700);margin-bottom:3px">Informational</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);font-size:10pt;line-height:1.45;margin:0">Configuration was not carried across, with effects outside the request-routing path. Recoverable through policy attachment.</p>
+</div>
+</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);font-size:9.5pt;margin:0 0 22px;max-width:52em">Severity is assigned from this rubric by the audit itself: a rule whose every probed request reaches the upstream under a different path, or stops being served, is Critical; traffic that is still served but to a different destination or under different conditions is a Warning; anything with no observable effect on request routing is Informational.</p>
+
+<h2 style="font-family:var(--font-heading);font-size:16pt;font-weight:600;letter-spacing:0.02em;text-transform:uppercase;margin:0 0 10px;padding-bottom:5px;border-bottom:1px solid var(--color-text)">3 · Divergence register</h2>
+<table style="width:100%;border-collapse:collapse;font-family:var(--font-body);font-size:9.5pt;margin-bottom:24px">
+<thead>
+<tr style="background:var(--color-neutral-200)">
+<th style="text-align:left;padding:7px 8px;border-bottom:1.5px solid var(--color-text);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;width:6%">ID</th>
+<th style="text-align:left;padding:7px 8px;border-bottom:1.5px solid var(--color-text);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;width:22%">Divergence</th>
+<th style="text-align:left;padding:7px 8px;border-bottom:1.5px solid var(--color-text);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;width:27%">Legacy behavior</th>
+<th style="text-align:left;padding:7px 8px;border-bottom:1.5px solid var(--color-text);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;width:29%">Migrated behavior</th>
+<th style="text-align:left;padding:7px 8px;border-bottom:1.5px solid var(--color-text);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;width:16%">Severity</th>
+</tr>
+</thead>
+<tbody>
+<tr style="break-inside:avoid">
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600">D1</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Capture-group rewrite emitted as a literal</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Ingress shopfront-api (RegularExpression /api/v2(/|$)(.*)) → canary shopfront-api-canary (weight 10%): api-svc 90% / api-svc-canary 10% → /</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">HTTPRoute shopfront-api rule 1 (RegularExpression /api/v2(/|$)(.*)): api-svc 90% / api-svc-canary 10% → /$2</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top"><span style="display:inline-block;padding:2px 8px;border:1px solid #8f2318;color:#8f2318;background:#8f23180d;font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Critical</span><br><span style="font-size:8pt;color:var(--color-neutral-600)">Replay-proven</span></td>
+</tr>
+<tr style="break-inside:avoid">
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600">D2</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Cohort pinning lost — selected requests fall into the split</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Ingress shopfront-api (RegularExpression /api/v2(/|$)(.*)) → canary shopfront-api-canary (pinned): api-svc-canary → /</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">HTTPRoute shopfront-api rule 1 (RegularExpression /api/v2(/|$)(.*)): api-svc 90% / api-svc-canary 10% → /$2</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top"><span style="display:inline-block;padding:2px 8px;border:1px solid #96650f;color:#96650f;background:#96650f0d;font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Warning</span><br><span style="font-size:8pt;color:var(--color-neutral-600)">Replay-proven</span></td>
+</tr>
+<tr style="break-inside:avoid">
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600">D3</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Case-insensitive match lost on /health</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Ingress shopfront-health (RegularExpression /health): health-svc → /HEALTH</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">HTTPRoute shopfront-api rule 4 (PathPrefix /): web-svc → /HEALTH</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top"><span style="display:inline-block;padding:2px 8px;border:1px solid #96650f;color:#96650f;background:#96650f0d;font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Warning</span><br><span style="font-size:8pt;color:var(--color-neutral-600)">Replay-proven</span></td>
+</tr>
+<tr style="break-inside:avoid">
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600">D4</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Case-insensitive match lost on /api/v2(/|$)(.*)</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Ingress shopfront-api (RegularExpression /api/v2(/|$)(.*)) → canary shopfront-api-canary (weight 10%): api-svc 90% / api-svc-canary 10% → /</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">HTTPRoute shopfront-api rule 4 (PathPrefix /): web-svc → /API/V2</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top"><span style="display:inline-block;padding:2px 8px;border:1px solid #96650f;color:#96650f;background:#96650f0d;font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Warning</span><br><span style="font-size:8pt;color:var(--color-neutral-600)">Replay-proven</span></td>
+</tr>
+<tr style="break-inside:avoid">
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600">D5</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Overlapping rules on /</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">One Ingress path, whose annotation carried the special-cased behaviour.</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">HTTPRoute shopfront-api carries both Exact: / (rule 3) and PathPrefix: / (rule 4).</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top"><span style="display:inline-block;padding:2px 8px;border:1px solid var(--color-neutral-500);color:var(--color-neutral-700);background:var(--color-neutral-200);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Info</span><br><span style="font-size:8pt;color:var(--color-neutral-600)">Structural</span></td>
+</tr>
+<tr style="break-inside:avoid">
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600">D6</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Traffic-policy annotations have no core Gateway API expression</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">Enforced by ingress-nginx: proxy-body-size: 25m, proxy-read-timeout: 120.</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top">No core Gateway API field carries these; dropped.</td>
+<td style="padding:9px 8px;border-bottom:1px solid var(--color-neutral-300);vertical-align:top"><span style="display:inline-block;padding:2px 8px;border:1px solid var(--color-neutral-500);color:var(--color-neutral-700);background:var(--color-neutral-200);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Info</span><br><span style="font-size:8pt;color:var(--color-neutral-600)">Policy loss</span></td>
+</tr>
+</tbody>
+</table>
+
+<h2 style="font-family:var(--font-heading);font-size:16pt;font-weight:600;letter-spacing:0.02em;text-transform:uppercase;margin:0 0 10px;padding-bottom:5px;border-bottom:1px solid var(--color-text);break-before:page">4 · Divergence detail</h2>
+<div style="border:1px solid var(--color-neutral-400);padding:14px 16px 16px;margin-bottom:20px;position:relative;break-inside:avoid" class="blueprint"><i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:2px">
+<h3 style="font-family:var(--font-heading);font-size:15pt;font-weight:600;margin:0;letter-spacing:0.01em"><span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13pt;color:var(--color-neutral-600);margin-right:8px">D1</span>Capture-group rewrite emitted as a literal</h3>
+<span style="white-space:nowrap"><span style="display:inline-block;padding:2px 8px;border:1px dashed var(--color-neutral-400);color:var(--color-neutral-600);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;white-space:nowrap">Replay-proven</span> <span style="display:inline-block;padding:2px 8px;border:1px solid #8f2318;color:#8f2318;background:#8f23180d;font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Critical</span></span>
+</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);margin:0 0 4px">The legacy rewrite substitutes a regex capture group. Gateway API's URLRewrite filter offers only ReplaceFullPath, a literal replacement with no capture-group support, so the reference reaches the upstream verbatim.</p>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);font-size:9.5pt;margin:0 0 12px;color:var(--color-neutral-600)">Observed on 24 of the 24 probed requests that reach this rule. Evidence: a probe request resolves differently on the two configurations.</p>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;break-inside:avoid;margin-bottom:12px">
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Legacy · ingress-nginx</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># Ingress shopfront-api
+metadata:
+  name: shopfront-api
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/proxy-body-size: 25m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: "/api/v2(/|$)(.*)"
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: api-svc
+                port:
+                  number: 8080
+
+# Ingress shopfront-api-canary  (canary)
+metadata:
+  name: shopfront-api-canary
+  annotations:
+    nginx.ingress.kubernetes.io/canary: "true"
+    nginx.ingress.kubernetes.io/canary-by-cookie: shopfront_canary
+    nginx.ingress.kubernetes.io/canary-by-header-pattern: "^(beta|internal)$"
+    nginx.ingress.kubernetes.io/canary-by-header: x-release-channel
+    nginx.ingress.kubernetes.io/canary-weight: "10"
+spec:
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: "/api/v2(/|$)(.*)"
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: api-svc-canary
+                port:
+                  number: 8080</pre>
+</div>
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Migrated · Gateway API</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># HTTPRoute shopfront-api, rule 1
+- matches:
+    - path:
+        type: RegularExpression
+        value: "/api/v2(/|$)(.*)"
+  filters:
+    - type: URLRewrite
+      urlRewrite:
+        path:
+          type: ReplaceFullPath
+          replaceFullPath: /$2
+  backendRefs:
+    - name: api-svc
+      port: 8080
+      weight: 90
+    - name: api-svc-canary
+      port: 8080
+      weight: 10</pre>
+</div>
+</div>
+<table style="width:100%;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9pt;break-inside:avoid">
+<thead>
+<tr style="background:var(--color-neutral-200)">
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Witness request</th>
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Legacy outcome</th>
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Migrated outcome</th>
+</tr>
+</thead>
+<tbody>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /api/v2</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">api-svc 90% / api-svc-canary 10% → /</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#8f2318;font-weight:600">api-svc 90% / api-svc-canary 10% → /$2</td></tr>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /api/v2/</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">api-svc 90% / api-svc-canary 10% → /</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#8f2318;font-weight:600">api-svc 90% / api-svc-canary 10% → /$2</td></tr>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /api/v2/a/b</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">api-svc 90% / api-svc-canary 10% → /a/b</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#8f2318;font-weight:600">api-svc 90% / api-svc-canary 10% → /$2</td></tr>
+</tbody>
+</table>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;margin:12px 0 0;color:var(--color-text);border-left:3px solid #8f2318;padding-left:10px"><span style="font-weight:600;letter-spacing:0.06em;text-transform:uppercase;font-size:9pt">Impact</span><br>Every request matching this rule reaches the upstream with a malformed path. This is an outage of the affected route, not a degradation.</p>
+</div>
+<div style="border:1px solid var(--color-neutral-400);padding:14px 16px 16px;margin-bottom:20px;position:relative;break-inside:avoid" class="blueprint"><i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:2px">
+<h3 style="font-family:var(--font-heading);font-size:15pt;font-weight:600;margin:0;letter-spacing:0.01em"><span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13pt;color:var(--color-neutral-600);margin-right:8px">D2</span>Cohort pinning lost — selected requests fall into the split</h3>
+<span style="white-space:nowrap"><span style="display:inline-block;padding:2px 8px;border:1px dashed var(--color-neutral-400);color:var(--color-neutral-600);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;white-space:nowrap">Replay-proven</span> <span style="display:inline-block;padding:2px 8px;border:1px solid #96650f;color:#96650f;background:#96650f0d;font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Warning</span></span>
+</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);margin:0 0 4px">The legacy configuration pins these requests to one backend by a request attribute. The migrated route expresses no equivalent match, so they are distributed by weight instead.</p>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);font-size:9.5pt;margin:0 0 12px;color:var(--color-neutral-600)">Observed on 20 of the 24 probed requests that reach this rule. Evidence: a probe request resolves differently on the two configurations.</p>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;break-inside:avoid;margin-bottom:12px">
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Legacy · ingress-nginx</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># Ingress shopfront-api
+metadata:
+  name: shopfront-api
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/proxy-body-size: 25m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: "/api/v2(/|$)(.*)"
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: api-svc
+                port:
+                  number: 8080
+
+# Ingress shopfront-api-canary  (canary)
+metadata:
+  name: shopfront-api-canary
+  annotations:
+    nginx.ingress.kubernetes.io/canary: "true"
+    nginx.ingress.kubernetes.io/canary-by-cookie: shopfront_canary
+    nginx.ingress.kubernetes.io/canary-by-header-pattern: "^(beta|internal)$"
+    nginx.ingress.kubernetes.io/canary-by-header: x-release-channel
+    nginx.ingress.kubernetes.io/canary-weight: "10"
+spec:
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: "/api/v2(/|$)(.*)"
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: api-svc-canary
+                port:
+                  number: 8080</pre>
+</div>
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Migrated · Gateway API</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># HTTPRoute shopfront-api, rule 1
+- matches:
+    - path:
+        type: RegularExpression
+        value: "/api/v2(/|$)(.*)"
+  filters:
+    - type: URLRewrite
+      urlRewrite:
+        path:
+          type: ReplaceFullPath
+          replaceFullPath: /$2
+  backendRefs:
+    - name: api-svc
+      port: 8080
+      weight: 90
+    - name: api-svc-canary
+      port: 8080
+      weight: 10</pre>
+</div>
+</div>
+<table style="width:100%;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9pt;break-inside:avoid">
+<thead>
+<tr style="background:var(--color-neutral-200)">
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Witness request</th>
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Legacy outcome</th>
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Migrated outcome</th>
+</tr>
+</thead>
+<tbody>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /api/v2  --cookie shopfront_canary=always</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">api-svc-canary → /</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#96650f;font-weight:600">api-svc 90% / api-svc-canary 10% → /$2</td></tr>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /api/v2  --cookie shopfront_canary=never</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">api-svc → /</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#96650f;font-weight:600">api-svc 90% / api-svc-canary 10% → /$2</td></tr>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /api/v2  -H x-release-channel: beta</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">api-svc-canary → /</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#96650f;font-weight:600">api-svc 90% / api-svc-canary 10% → /$2</td></tr>
+</tbody>
+</table>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;margin:12px 0 0;color:var(--color-text);border-left:3px solid #96650f;padding-left:10px"><span style="font-weight:600;letter-spacing:0.06em;text-transform:uppercase;font-size:9pt">Impact</span><br>Cohort pinning is gone: requests that were deterministically routed now follow the weighted split, so the rollout gate is no longer deterministic.</p>
+</div>
+<div style="border:1px solid var(--color-neutral-400);padding:14px 16px 16px;margin-bottom:20px;position:relative;break-inside:avoid" class="blueprint"><i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:2px">
+<h3 style="font-family:var(--font-heading);font-size:15pt;font-weight:600;margin:0;letter-spacing:0.01em"><span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13pt;color:var(--color-neutral-600);margin-right:8px">D3</span>Case-insensitive match lost on /health</h3>
+<span style="white-space:nowrap"><span style="display:inline-block;padding:2px 8px;border:1px dashed var(--color-neutral-400);color:var(--color-neutral-600);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;white-space:nowrap">Replay-proven</span> <span style="display:inline-block;padding:2px 8px;border:1px solid #96650f;color:#96650f;background:#96650f0d;font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Warning</span></span>
+</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);margin:0 0 4px">On ingress-nginx every path of shop.example.com is a case-insensitive regex, because Ingress shopfront-api turns on regex matching, and that applies to the whole host, not one object. /HEALTH reaches health-svc before the migration. Gateway API path matches are case-sensitive, so after it the same request reaches web-svc.</p>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);font-size:9.5pt;margin:0 0 12px;color:var(--color-neutral-600)">Observed on 6 of the 36 probed requests that reach this rule. Evidence: a probe request resolves differently on the two configurations.</p>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;break-inside:avoid;margin-bottom:12px">
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Legacy · ingress-nginx</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># Ingress shopfront-health
+metadata:
+  name: shopfront-health
+spec:
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: /health
+            pathType: Prefix
+            backend:
+              service:
+                name: health-svc
+                port:
+                  number: 8080</pre>
+</div>
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Migrated · Gateway API</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># HTTPRoute shopfront-api, rule 4
+- matches:
+    - path:
+        type: PathPrefix
+        value: /
+  backendRefs:
+    - name: web-svc
+      port: 80
+      weight: 1</pre>
+</div>
+</div>
+<table style="width:100%;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9pt;break-inside:avoid">
+<thead>
+<tr style="background:var(--color-neutral-200)">
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Witness request</th>
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Legacy outcome</th>
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Migrated outcome</th>
+</tr>
+</thead>
+<tbody>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /HEALTH</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">health-svc → /HEALTH</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#96650f;font-weight:600">web-svc → /HEALTH</td></tr>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /HEALTH-INTERNAL</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">health-svc → /HEALTH-INTERNAL</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#96650f;font-weight:600">web-svc → /HEALTH-INTERNAL</td></tr>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /HEALTH/</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">health-svc → /HEALTH/</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#96650f;font-weight:600">web-svc → /HEALTH/</td></tr>
+</tbody>
+</table>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;margin:12px 0 0;color:var(--color-text);border-left:3px solid #96650f;padding-left:10px"><span style="font-weight:600;letter-spacing:0.06em;text-transform:uppercase;font-size:9pt">Impact</span><br>Clients, links or bookmarks that use a different letter case stop reaching this service. Neither manifest mentions case, so a diff of the two files cannot show this.</p>
+</div>
+<div style="border:1px solid var(--color-neutral-400);padding:14px 16px 16px;margin-bottom:20px;position:relative;break-inside:avoid" class="blueprint"><i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:2px">
+<h3 style="font-family:var(--font-heading);font-size:15pt;font-weight:600;margin:0;letter-spacing:0.01em"><span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13pt;color:var(--color-neutral-600);margin-right:8px">D4</span>Case-insensitive match lost on /api/v2(/|$)(.*)</h3>
+<span style="white-space:nowrap"><span style="display:inline-block;padding:2px 8px;border:1px dashed var(--color-neutral-400);color:var(--color-neutral-600);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;white-space:nowrap">Replay-proven</span> <span style="display:inline-block;padding:2px 8px;border:1px solid #96650f;color:#96650f;background:#96650f0d;font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Warning</span></span>
+</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);margin:0 0 4px">On ingress-nginx every path of shop.example.com is a case-insensitive regex, because Ingress shopfront-api turns on regex matching, and that applies to the whole host, not one object. /API/V2 reaches api-svc (90%) / api-svc-canary (10%) before the migration. Gateway API path matches are case-sensitive, so after it the same request reaches web-svc.</p>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);font-size:9.5pt;margin:0 0 12px;color:var(--color-neutral-600)">Observed on 20 of the 24 probed requests that reach this rule. Evidence: a probe request resolves differently on the two configurations.</p>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;break-inside:avoid;margin-bottom:12px">
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Legacy · ingress-nginx</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># Ingress shopfront-api
+metadata:
+  name: shopfront-api
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/proxy-body-size: 25m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: "/api/v2(/|$)(.*)"
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: api-svc
+                port:
+                  number: 8080
+
+# Ingress shopfront-api-canary  (canary)
+metadata:
+  name: shopfront-api-canary
+  annotations:
+    nginx.ingress.kubernetes.io/canary: "true"
+    nginx.ingress.kubernetes.io/canary-by-cookie: shopfront_canary
+    nginx.ingress.kubernetes.io/canary-by-header-pattern: "^(beta|internal)$"
+    nginx.ingress.kubernetes.io/canary-by-header: x-release-channel
+    nginx.ingress.kubernetes.io/canary-weight: "10"
+spec:
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: "/api/v2(/|$)(.*)"
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: api-svc-canary
+                port:
+                  number: 8080</pre>
+</div>
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Migrated · Gateway API</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># HTTPRoute shopfront-api, rule 4
+- matches:
+    - path:
+        type: PathPrefix
+        value: /
+  backendRefs:
+    - name: web-svc
+      port: 80
+      weight: 1</pre>
+</div>
+</div>
+<table style="width:100%;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9pt;break-inside:avoid">
+<thead>
+<tr style="background:var(--color-neutral-200)">
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Witness request</th>
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Legacy outcome</th>
+<th style="text-align:left;padding:5px 8px;border-bottom:1.5px solid var(--color-text);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600">Migrated outcome</th>
+</tr>
+</thead>
+<tbody>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /API/V2</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">api-svc 90% / api-svc-canary 10% → /</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#96650f;font-weight:600">web-svc → /API/V2</td></tr>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /API/V2/</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">api-svc 90% / api-svc-canary 10% → /</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#96650f;font-weight:600">web-svc → /API/V2/</td></tr>
+<tr><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">GET /API/V2/A/B</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300)">api-svc 90% / api-svc-canary 10% → /A/B</td><td style="padding:5px 8px;border-bottom:1px solid var(--color-neutral-300);color:#96650f;font-weight:600">web-svc → /API/V2/A/B</td></tr>
+</tbody>
+</table>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;margin:12px 0 0;color:var(--color-text);border-left:3px solid #96650f;padding-left:10px"><span style="font-weight:600;letter-spacing:0.06em;text-transform:uppercase;font-size:9pt">Impact</span><br>Clients, links or bookmarks that use a different letter case stop reaching this service. Neither manifest mentions case, so a diff of the two files cannot show this.</p>
+</div>
+<div style="border:1px solid var(--color-neutral-400);padding:14px 16px 16px;margin-bottom:20px;position:relative;break-inside:avoid" class="blueprint"><i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:2px">
+<h3 style="font-family:var(--font-heading);font-size:15pt;font-weight:600;margin:0;letter-spacing:0.01em"><span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13pt;color:var(--color-neutral-600);margin-right:8px">D5</span>Overlapping rules on /</h3>
+<span style="white-space:nowrap"><span style="display:inline-block;padding:2px 8px;border:1px dashed var(--color-neutral-400);color:var(--color-neutral-600);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;white-space:nowrap">Structural</span> <span style="display:inline-block;padding:2px 8px;border:1px solid var(--color-neutral-500);color:var(--color-neutral-700);background:var(--color-neutral-200);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Info</span></span>
+</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);margin:0 0 4px">Translation split one annotation into two rules matching the same value with different types. Gateway API precedence resolves this correctly today.</p>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);font-size:9.5pt;margin:0 0 12px;color:var(--color-neutral-600)">Evidence: read from the manifests; no probe in this cover separates them.</p>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;break-inside:avoid;margin-bottom:12px">
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Legacy · ingress-nginx</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"></pre>
+</div>
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Migrated · Gateway API</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># HTTPRoute shopfront-api
+- matches:
+    - path:
+        type: Exact
+        value: /
+  filters:
+    - type: RequestRedirect
+      requestRedirect:
+        path:
+          type: ReplaceFullPath
+          replaceFullPath: /storefront
+        statusCode: 302
+- matches:
+    - path:
+        type: PathPrefix
+        value: /
+  backendRefs:
+    - name: web-svc
+      port: 80
+      weight: 1</pre>
+</div>
+</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;margin:12px 0 0;color:var(--color-text);border-left:3px solid var(--color-neutral-500);padding-left:10px"><span style="font-weight:600;letter-spacing:0.06em;text-transform:uppercase;font-size:9pt">Impact</span><br>The two rules express overlapping intent. Any future edit that changes the more specific rule's match type inverts the behaviour silently, and no request in this cover would reveal it.</p>
+</div>
+<div style="border:1px solid var(--color-neutral-400);padding:14px 16px 16px;margin-bottom:20px;position:relative;break-inside:avoid" class="blueprint"><i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:2px">
+<h3 style="font-family:var(--font-heading);font-size:15pt;font-weight:600;margin:0;letter-spacing:0.01em"><span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13pt;color:var(--color-neutral-600);margin-right:8px">D6</span>Traffic-policy annotations have no core Gateway API expression</h3>
+<span style="white-space:nowrap"><span style="display:inline-block;padding:2px 8px;border:1px dashed var(--color-neutral-400);color:var(--color-neutral-600);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;white-space:nowrap">Policy loss</span> <span style="display:inline-block;padding:2px 8px;border:1px solid var(--color-neutral-500);color:var(--color-neutral-700);background:var(--color-neutral-200);font-family:var(--font-body);font-size:8pt;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;white-space:nowrap">Info</span></span>
+</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);margin:0 0 4px">These annotations control request body size limit; upstream read timeout. They sit outside the request-routing path, so no probe can observe them — they are reported from the manifests, not from replay.</p>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);font-size:9.5pt;margin:0 0 12px;color:var(--color-neutral-600)">Evidence: an annotation with no core Gateway API expression.</p>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;break-inside:avoid;margin-bottom:12px">
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Legacy · ingress-nginx</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># Ingress annotations
+annotations:
+  nginx.ingress.kubernetes.io/proxy-body-size: 25m
+  nginx.ingress.kubernetes.io/proxy-read-timeout: "120"</pre>
+</div>
+<div>
+<div style="font-family:var(--font-body);font-size:8pt;letter-spacing:0.12em;text-transform:uppercase;color:var(--color-neutral-600);margin-bottom:4px">Migrated · Gateway API</div>
+<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5pt;line-height:1.5;margin:0;padding:9px 10px;border:1px solid var(--color-neutral-300);background:var(--color-neutral-100);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)"># Translation warnings:
+#   proxy-body-size 25m — no Gateway API core
+#     equivalent (request body size limit)
+#   proxy-read-timeout 120 — no Gateway API core
+#     equivalent (upstream read timeout)</pre>
+</div>
+</div>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;margin:12px 0 0;color:var(--color-text);border-left:3px solid var(--color-neutral-500);padding-left:10px"><span style="font-weight:600;letter-spacing:0.06em;text-transform:uppercase;font-size:9pt">Impact</span><br>Implementation defaults now apply. Restoring the previous limits requires implementation-specific policy attachment (for example a BackendTrafficPolicy on Envoy Gateway).</p>
+</div>
+
+<h2 style="font-family:var(--font-heading);font-size:16pt;font-weight:600;letter-spacing:0.02em;text-transform:uppercase;margin:0 0 10px;padding-bottom:5px;border-bottom:1px solid var(--color-text)">5 · Coverage and method</h2>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);margin:0 0 8px;max-width:46em">4 Ingress objects and 4 HTTPRoute rules on shop.example.com were resolved against a generated cover of 197 request patterns; 30 (15.2%) resolved differently. The cover is derived from the path boundaries and selector annotations present in <i>both</i> configurations — each path literal contributes its own boundary, the segment after it, the string-prefix sibling that distinguishes string- from segment-prefix matching, and a parent — together with one variant per canary selector.</p>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);margin:0 0 8px;max-width:46em"><b>This is not a traffic-weighted measurement.</b> No production access logs were supplied, so the report makes no claim about what share of real traffic the divergent patterns represent. A pattern that never occurs in production and one that carries most of the load are counted identically here. Replay against sampled traffic would be required to weight them.</p>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);margin:0 0 8px;max-width:46em">RegularExpression precedence is implementation-specific in the Gateway API spec; this audit ranks it above PathPrefix, matching Envoy Gateway and NGINX Gateway Fabric. Requests whose resolution depends on that ordering may behave differently on another Gateway API implementation.</p>
+<p style="font-family:var(--font-body);font-size:10.5pt;line-height:1.5;color:var(--color-neutral-700);margin:0;max-width:46em">Every field in both inputs was modelled.</p>
+</div>
+</body>
+</html>

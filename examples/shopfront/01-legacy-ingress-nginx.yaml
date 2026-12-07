@@ -1,0 +1,105 @@
+# =============================================================================
+# LEGACY: ingress-nginx manifests (pre-migration)
+# Application: shopfront — public web + API + canary rollout
+# Controller: ingress-nginx (retired March 2026)
+# =============================================================================
+
+---
+# --- Primary API ingress: regex paths + capture-group rewrite -----------------
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shopfront-api
+  namespace: shopfront
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    # Strips the /api/v2 prefix before forwarding upstream.
+    # $2 is a capture group reference — this is the load-bearing part.
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/proxy-body-size: 25m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: /api/v2(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: api-svc
+                port:
+                  number: 8080
+
+---
+# --- Health endpoint: plain prefix, same host --------------------------------
+# NOTE: this ingress carries no regex annotation of its own.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shopfront-health
+  namespace: shopfront
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: /health
+            pathType: Prefix
+            backend:
+              service:
+                name: health-svc
+                port:
+                  number: 8080
+
+---
+# --- Web frontend: app-root redirect -----------------------------------------
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shopfront-web
+  namespace: shopfront
+  annotations:
+    nginx.ingress.kubernetes.io/app-root: /storefront
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web-svc
+                port:
+                  number: 80
+
+---
+# --- Canary: cookie-driven internal rollout ----------------------------------
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shopfront-api-canary
+  namespace: shopfront
+  annotations:
+    nginx.ingress.kubernetes.io/canary: "true"
+    nginx.ingress.kubernetes.io/canary-by-cookie: "shopfront_canary"
+    nginx.ingress.kubernetes.io/canary-by-header-pattern: "^(beta|internal)$"
+    nginx.ingress.kubernetes.io/canary-by-header: "x-release-channel"
+    nginx.ingress.kubernetes.io/canary-weight: "10"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: /api/v2(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: api-svc-canary
+                port:
+                  number: 8080

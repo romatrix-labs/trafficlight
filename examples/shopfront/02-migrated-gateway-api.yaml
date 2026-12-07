@@ -1,0 +1,99 @@
+# =============================================================================
+# MIGRATED: Gateway API manifests (post-migration)
+# Translated from the ingress-nginx manifests in 01-legacy-ingress-nginx.yaml
+# Translation behaviour follows kubernetes-sigs/ingress2gateway
+#   pkg/i2gw/providers/ingressnginx
+# =============================================================================
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shopfront-gateway
+  namespace: shopfront
+spec:
+  gatewayClassName: envoy-gateway
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: shop.example.com
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: shopfront-tls
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shopfront-api
+  namespace: shopfront
+spec:
+  parentRefs:
+    - name: shopfront-gateway
+  hostnames:
+    - shop.example.com
+  rules:
+    # --- API rule -------------------------------------------------------------
+    # rewrite-target "/$2" contains a capture-group reference, which
+    # URLRewrite.ReplaceFullPath cannot express. Emitted as a literal.
+    - matches:
+        - path:
+            type: RegularExpression
+            value: /api/v2(/|$)(.*)
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /$2
+      backendRefs:
+        - name: api-svc
+          port: 8080
+          weight: 90
+        - name: api-svc-canary
+          port: 8080
+          weight: 10
+
+    # --- Health rule ----------------------------------------------------------
+    # Path type promoted from Prefix to RegularExpression because another
+    # Ingress on this hostname enabled regex (regexHosts is host-scoped).
+    - matches:
+        - path:
+            type: RegularExpression
+            value: /health
+      backendRefs:
+        - name: health-svc
+          port: 8080
+
+    # --- app-root redirect ----------------------------------------------------
+    - matches:
+        - path:
+            type: Exact
+            value: /
+      filters:
+        - type: RequestRedirect
+          requestRedirect:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /storefront
+            statusCode: 302
+
+    # --- Web catch-all --------------------------------------------------------
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: web-svc
+          port: 80
+
+# =============================================================================
+# Translation warnings emitted during conversion:
+#   - canary-by-cookie "shopfront_canary" — not supported, dropped
+#   - canary-by-header-pattern "^(beta|internal)$" — not supported, dropped
+#   - rewrite-target "/$2" — capture group reference flagged
+#   - proxy-body-size 25m — no Gateway API equivalent, requires policy attachment
+#   - proxy-read-timeout 120 — no Gateway API equivalent
+# =============================================================================
