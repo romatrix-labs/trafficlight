@@ -223,3 +223,20 @@ def test_multiline_values_are_shown_on_one_line(tmp_path):
                  "      more_set_headers \"A: b\";\n      more_set_headers \"C: d\";\n")
     f = by_key(audit_files([str(p)]))["configuration-snippet"]
     assert "\n" not in f.value and f.value.endswith("...")
+
+
+def test_catalogue_covers_every_ingress_nginx_annotation():
+    """Every annotation ingress-nginx v1.15.1 defines (docs and code) must
+    have a rule: an unknown annotation is only ever reported as 'check by
+    hand', which under-rates security controls such as allowlist-source-range."""
+    from pathlib import Path
+    from routesim.ingress_audit import CATALOGUE
+    names = Path(__file__).with_name("ingress_nginx_v1.15.1_annotations.txt").read_text().split()
+    assert len(names) > 130
+    missing = sorted(set(names) - set(CATALOGUE))
+    assert not missing, missing
+
+
+def test_newer_allowlist_name_is_critical(tmp_path):
+    p = write(tmp_path, "ip", {"nginx.ingress.kubernetes.io/allowlist-source-range": "10.0.0.0/8"})
+    assert by_key(audit_files([p]))["allowlist-source-range"].severity == "critical"

@@ -189,8 +189,10 @@ helm template ./chart | trafficlight audit --ingress -            # a Helm chart
 Lists every `nginx.ingress.kubernetes.io/*` annotation that does not carry over
 to the Gateway API on its own (snippets, auth, IP allow-lists, capture-group
 rewrites, `use-regex`, cookie canaries, body-size limits, ...), ranked by
-severity. Annotations that translate cleanly are left out. Statuses are checked
-against a named Gateway API release, printed with every report.
+severity. Annotations that translate cleanly are left out. The catalogue covers
+all 137 annotations ingress-nginx v1.15.1 defines (its docs and its code), and
+statuses are checked against a named Gateway API release, printed with every
+report.
 
 It never prints an all-clear for input it did not read: unreadable files are
 listed and the exit code is 2, and Helm templates are listed as skipped until
