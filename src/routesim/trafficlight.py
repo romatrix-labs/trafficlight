@@ -35,6 +35,8 @@ one it replaces does -- or get the exact requests where it does not.
   trafficlight diff old.conf new.conf       classified behavioural diff
   trafficlight diff old.conf new.conf --json    machine-readable, for a CI gate
   trafficlight audit nginx.conf             shadowed / unreachable routes
+  trafficlight audit --ingress k8s/*.yaml   ingress-nginx annotations with no
+                                            Gateway API equivalent
   trafficlight explain nginx.conf "GET /api/users -H Host:example.com"
 
 `diff` classifies every difference D1-D12 by severity and exits 1 when one is
@@ -66,8 +68,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--verbose", action="store_true",
                         help="every witness and every uncovered edge")
 
-    p_audit = sub.add_parser("audit", help="find shadowed / unreachable routes")
-    p_audit.add_argument("config")
+    p_audit = sub.add_parser(
+        "audit", help="find shadowed / unreachable routes, or (--ingress) "
+                      "ingress-nginx annotations with no Gateway API equivalent")
+    p_audit.add_argument("config", nargs="?",
+                         help="nginx.conf to audit (omit when using --ingress)")
+    p_audit.add_argument("--ingress", nargs="+", metavar="YAML",
+                         help="audit Kubernetes Ingress manifests for migration risk")
+    p_audit.add_argument("--gate", choices=["none", "critical", "high", "medium", "low"],
+                         default="high",
+                         help="with --ingress: exit 1 at this severity or worse (default: high)")
     p_audit.add_argument("--json", action="store_true")
 
     p_explain = sub.add_parser("explain", help="trace one request through the config")
@@ -88,6 +98,12 @@ def main(argv: list[str] | None = None) -> int:
         # becoming two behaviours.
         args.command = "equiv"
         return cli_core.dispatch(args)
+
+    if args.command == "audit" and args.ingress:
+        from .ingress_audit import run
+        return run(args.ingress, args.json, args.gate)
+    if args.command == "audit" and not args.config:
+        build_parser().error("audit needs an nginx config or --ingress FILE...")
 
     return cli_core.dispatch(args)
 

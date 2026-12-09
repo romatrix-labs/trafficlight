@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nginx-trafficlight"
-version = "0.1.0"
+version = "0.2.0"
 description = "Semantic diff for nginx configs: see which requests route differently before you deploy, and find unreachable locations."
 readme = "README.md"
 keywords = ["nginx", "ingress-nginx", "config", "diff", "routing", "ci"]
@@ -18,6 +18,7 @@ classifiers = [
 ]
 dependencies = [
     "crossplane>=0.5.8",
+    "PyYAML>=6",
 ]
 
 [project.urls]

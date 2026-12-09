@@ -176,3 +176,16 @@ Apache-2.0.
 This package is the open core of a larger private system. The differential
 harness that produces the fidelity number above, the benchmark, and the
 post-migration equivalence audit are not part of this distribution.
+
+## Audit ingress-nginx manifests before migrating
+
+```
+trafficlight audit --ingress k8s/*.yaml          # text report, exit 1 at high+
+trafficlight audit --ingress k8s/*.yaml --json --gate critical
+```
+
+Lists every `nginx.ingress.kubernetes.io/*` annotation that does not carry over
+to the Gateway API on its own (snippets, auth, IP allow-lists, capture-group
+rewrites, `use-regex`, cookie canaries, body-size limits, ...), ranked by
+severity. Annotations that translate cleanly are left out. This is a static
+check: it tells you what needs a decision, `trafficlight diff` proves the result.
