@@ -114,3 +114,19 @@ def test_grpc_backend_protocol_under_passthrough_stays_medium(tmp_path):
         "nginx.ingress.kubernetes.io/ssl-passthrough": "true",
         "nginx.ingress.kubernetes.io/backend-protocol": "GRPCS"})
     assert by_key(audit_files([p]))["backend-protocol"].severity == "medium"
+
+
+def test_labels_track_current_gateway_api(tmp_path, capsys):
+    p = write(tmp_path, "cur", {
+        "nginx.ingress.kubernetes.io/ssl-passthrough": "true",
+        "nginx.ingress.kubernetes.io/enable-cors": "true"})
+    f = by_key(audit_files([p]))
+    assert "Experimental" not in f["ssl-passthrough"].note   # TLSRoute GA in v1.5
+    assert "Experimental" not in f["enable-cors"].note       # CORS GA in v1.5
+    main(["audit", "--ingress", p, "--json", "--gate", "none"])
+    assert json.loads(capsys.readouterr().out)["gateway_api"] == "v1.7.0"
+
+
+def test_passthrough_false_is_not_reported(tmp_path):
+    p = write(tmp_path, "off", {"nginx.ingress.kubernetes.io/ssl-passthrough": "false"})
+    assert audit_files([p]).findings == []

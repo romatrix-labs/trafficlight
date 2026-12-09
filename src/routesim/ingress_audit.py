@@ -8,9 +8,10 @@ annotation whose behaviour does not carry over to the Gateway API on its own.
 This is a static catalogue check, not a simulation. It says *what needs a
 decision* before cutover; it does not prove equivalence. That is what `diff`
 is for. Statuses describe the upstream Gateway API spec, not any one
-implementation:
+implementation, and were checked against the Standard and Experimental CRDs
+of Gateway API v1.7.0 (December 2026):
 
-  core      a Standard-channel HTTPRoute field covers it
+  core      a Standard-channel resource or field covers it
   partial   covered only in part, or only by an Extended / Experimental feature
   impl      no spec field; needs an implementation-specific policy (Envoy
             Gateway, Traefik, NGINX Gateway Fabric, ...)
@@ -28,6 +29,7 @@ import yaml
 
 PREFIX = "nginx.ingress.kubernetes.io/"
 SEVERITY_ORDER = ["low", "medium", "high", "critical"]
+GATEWAY_API_REF = "v1.7.0"   # bump when the catalogue is re-checked
 
 
 @dataclass(frozen=True)
@@ -47,14 +49,14 @@ CATALOGUE: dict[str, Rule] = {
     "stream-snippet": Rule("none", "critical", "raw nginx stream config; no Gateway API equivalent"),
     "modsecurity-snippet": Rule("none", "critical", "custom WAF rules; need an implementation WAF extension or are lost"),
     # --- auth and access control: security regressions ----------------------
-    "auth-url": Rule("partial", "critical", "external auth exists only as an Experimental filter or an implementation policy"),
+    "auth-url": Rule("partial", "critical", "the HTTPRoute externalAuth filter is still Experimental; otherwise an implementation policy"),
     "auth-signin": Rule("none", "critical", "login redirect for external auth; no spec field"),
     "auth-response-headers": Rule("impl", "high", "headers copied from the auth response; implementation-specific"),
     "auth-type": Rule("none", "critical", "basic/digest auth; no spec field"),
     "auth-secret": Rule("none", "critical", "basic/digest auth credentials; no spec field"),
     "auth-realm": Rule("none", "medium", "basic auth realm; no spec field"),
-    "auth-tls-secret": Rule("impl", "critical", "client-certificate (mTLS) verification; listener/implementation policy"),
-    "auth-tls-verify-client": Rule("impl", "critical", "client-certificate (mTLS) mode; listener/implementation policy"),
+    "auth-tls-secret": Rule("partial", "critical", "client-certificate validation is Standard (Gateway spec.tls.frontend) but set per Gateway or per port, not per host as here; every host on that listener is affected"),
+    "auth-tls-verify-client": Rule("partial", "critical", "validation mode (AllowValidOnly / AllowInsecureFallback) is set per Gateway or per port, not per host; map on/optional values by hand"),
     "auth-tls-verify-depth": Rule("impl", "medium", "mTLS chain depth; implementation-specific"),
     "auth-tls-pass-certificate-to-upstream": Rule("impl", "high", "client cert forwarded upstream; implementation-specific"),
     "whitelist-source-range": Rule("impl", "critical", "IP allow-list; no spec field, so services become reachable from anywhere if dropped"),
@@ -76,8 +78,8 @@ CATALOGUE: dict[str, Rule] = {
     "from-to-www-redirect": Rule("partial", "medium", "needs a separate HTTPRoute per hostname with a redirect"),
     "ssl-redirect": Rule("partial", "medium", "ingress-nginx redirects HTTP to HTTPS by default when TLS is set; Gateway API needs an explicit redirect route on the HTTP listener"),
     "force-ssl-redirect": Rule("partial", "medium", "needs an explicit redirect route on the HTTP listener"),
-    "custom-http-errors": Rule("none", "high", "error-page interception; no spec field"),
-    "default-backend": Rule("none", "high", "per-ingress fallback backend for errors; no spec field"),
+    "custom-http-errors": Rule("impl", "high", "error-page interception; no spec field, but implementation policies exist (e.g. Envoy Gateway BackendTrafficPolicy responseOverride)"),
+    "default-backend": Rule("impl", "high", "serves requests when the Service has no ready endpoints, and the custom-http-errors pages; no spec field, implementation policies only"),
     "canary": Rule("core", "low", "weighted or matched backendRefs"),
     "canary-weight": Rule("core", "low", "backendRefs weight"),
     "canary-weight-total": Rule("core", "low", "backendRefs weights are relative"),
@@ -99,24 +101,24 @@ CATALOGUE: dict[str, Rule] = {
     "proxy-ssl-server-name": Rule("partial", "low", "BackendTLSPolicy"),
     "proxy-ssl-verify-depth": Rule("impl", "low", "implementation-specific"),
     "proxy-ssl-protocols": Rule("impl", "low", "implementation-specific"),
-    "ssl-passthrough": Rule("partial", "medium", "TLSRoute (Experimental)"),
+    "ssl-passthrough": Rule("core", "medium", "TLSRoute (Standard since Gateway API v1.5) on a Passthrough TLS listener; check your implementation reports TLSRoute support"),
     "service-upstream": Rule("impl", "medium", "ClusterIP vs endpoint routing; implementation-specific"),
     "upstream-hash-by": Rule("impl", "medium", "consistent hashing; implementation-specific"),
     "load-balance": Rule("impl", "low", "LB algorithm; implementation-specific"),
-    "affinity": Rule("partial", "medium", "session persistence is Experimental"),
-    "affinity-mode": Rule("partial", "medium", "session persistence is Experimental"),
-    "session-cookie-name": Rule("partial", "medium", "session persistence is Experimental"),
-    "session-cookie-expires": Rule("partial", "low", "session persistence is Experimental"),
-    "session-cookie-max-age": Rule("partial", "low", "session persistence is Experimental"),
-    "session-cookie-path": Rule("partial", "low", "session persistence is Experimental"),
+    "affinity": Rule("partial", "medium", "session persistence is still Experimental"),
+    "affinity-mode": Rule("partial", "medium", "session persistence is still Experimental"),
+    "session-cookie-name": Rule("partial", "medium", "session persistence is still Experimental"),
+    "session-cookie-expires": Rule("partial", "low", "session persistence is still Experimental"),
+    "session-cookie-max-age": Rule("partial", "low", "session persistence is still Experimental"),
+    "session-cookie-path": Rule("partial", "low", "session persistence is still Experimental"),
     # --- CORS -----------------------------------------------------------------
-    "enable-cors": Rule("partial", "medium", "CORS filter is Experimental; check your implementation"),
-    "cors-allow-origin": Rule("partial", "medium", "CORS filter is Experimental"),
-    "cors-allow-methods": Rule("partial", "low", "CORS filter is Experimental"),
-    "cors-allow-headers": Rule("partial", "low", "CORS filter is Experimental"),
-    "cors-allow-credentials": Rule("partial", "medium", "CORS filter is Experimental"),
-    "cors-expose-headers": Rule("partial", "low", "CORS filter is Experimental"),
-    "cors-max-age": Rule("partial", "low", "CORS filter is Experimental"),
+    "enable-cors": Rule("partial", "medium", "CORS filter (Standard since v1.5, Extended support); check your implementation"),
+    "cors-allow-origin": Rule("partial", "medium", "CORS filter (Standard since v1.5, Extended support)"),
+    "cors-allow-methods": Rule("partial", "low", "CORS filter (Standard since v1.5, Extended support)"),
+    "cors-allow-headers": Rule("partial", "low", "CORS filter (Standard since v1.5, Extended support)"),
+    "cors-allow-credentials": Rule("partial", "medium", "CORS filter (Standard since v1.5, Extended support)"),
+    "cors-expose-headers": Rule("partial", "low", "CORS filter (Standard since v1.5, Extended support)"),
+    "cors-max-age": Rule("partial", "low", "CORS filter (Standard since v1.5, Extended support)"),
     # --- tuning ---------------------------------------------------------------
     "proxy-body-size": Rule("impl", "medium", "request size limit; implementation policy, or large uploads start failing or stop being limited"),
     "client-body-buffer-size": Rule("impl", "low", "implementation-specific"),
@@ -125,8 +127,8 @@ CATALOGUE: dict[str, Rule] = {
     "proxy-connect-timeout": Rule("impl", "medium", "spec timeouts cover request/backendRequest only, not connect"),
     "proxy-read-timeout": Rule("partial", "medium", "HTTPRoute timeouts.backendRequest is the closest match, not identical"),
     "proxy-send-timeout": Rule("impl", "medium", "no spec field"),
-    "proxy-next-upstream": Rule("partial", "medium", "retries are Experimental"),
-    "proxy-next-upstream-tries": Rule("partial", "medium", "retries are Experimental"),
+    "proxy-next-upstream": Rule("partial", "medium", "HTTPRoute retry is Standard (Extended support) but covers attempts and status codes, not nginx's per-error conditions"),
+    "proxy-next-upstream-tries": Rule("partial", "medium", "HTTPRoute retry attempts (Standard, Extended support); nginx counts tries per upstream server"),
     "proxy-http-version": Rule("impl", "low", "implementation-specific"),
     "enable-access-log": Rule("impl", "low", "implementation-specific"),
 }
@@ -167,7 +169,8 @@ def _classify(key: str, value: str) -> Rule:
         return Rule("core", "low", "URLRewrite ReplacePrefixMatch/ReplaceFullPath")
     if key == "ssl-redirect" and value.strip().lower() == "false":
         return Rule("core", "low", "redirect disabled; nothing to carry over")
-    if key in ("use-regex", "enable-cors", "enable-modsecurity", "canary") \
+    if key in ("use-regex", "enable-cors", "enable-modsecurity", "canary",
+               "ssl-passthrough") \
             and value.strip().lower() == "false":
         return Rule("core", "low", "set to false; no behaviour to carry over")
     return rule
@@ -218,8 +221,8 @@ def audit_files(paths: Iterable[str]) -> Report:
                                     "the plain-HTTP path, where nginx still forces an https/grpcs "
                                     "upstream; check by hand")
                 if passthrough and short == "ssl-passthrough":
-                    rule = Rule("partial", "medium",
-                                "TLSRoute (Experimental) on a Passthrough TLS listener. In "
+                    rule = Rule("core", "medium",
+                                "TLSRoute (Standard since Gateway API v1.5) on a Passthrough TLS listener. In "
                                 "ingress-nginx it takes effect only with the controller's "
                                 "--enable-ssl-passthrough flag, only for the '/' path, and dials "
                                 "the Service ClusterIP; without the flag nginx terminates TLS and "
@@ -254,11 +257,13 @@ def render_text(report: Report) -> str:
     out.append("")
     out.append("Static check only: it lists what needs a decision, it does not "
                "prove routing equivalence. Use `trafficlight diff` for that.")
+    out.append(f"Gateway API statuses as of {GATEWAY_API_REF}.")
     return "\n".join(out)
 
 
 def render_json(report: Report) -> str:
     return json.dumps({
+        "gateway_api": GATEWAY_API_REF,
         "files": report.files, "ingresses": report.ingresses,
         "worst": report.worst(), "errors": report.errors,
         "findings": [asdict(f) for f in report.findings]}, indent=2)
