@@ -107,3 +107,10 @@ def test_backend_protocol_is_downgraded_under_ssl_passthrough(tmp_path):
 def test_backend_protocol_without_passthrough_is_unchanged(tmp_path):
     p = write(tmp_path, "grpc", {"nginx.ingress.kubernetes.io/backend-protocol": "GRPC"})
     assert by_key(audit_files([p]))["backend-protocol"].severity == "medium"
+
+
+def test_grpc_backend_protocol_under_passthrough_stays_medium(tmp_path):
+    p = write(tmp_path, "g", {
+        "nginx.ingress.kubernetes.io/ssl-passthrough": "true",
+        "nginx.ingress.kubernetes.io/backend-protocol": "GRPCS"})
+    assert by_key(audit_files([p]))["backend-protocol"].severity == "medium"

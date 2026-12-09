@@ -202,19 +202,28 @@ def audit_files(paths: Iterable[str]) -> Report:
             for short, value in ann.items():
                 rule = _classify(short, value)
                 if passthrough and short == "backend-protocol":
-                    # nginx proxies passthrough traffic at L4 and never
-                    # terminates TLS, so backend-protocol has no effect.
-                    # Translating it would create a BackendTLSPolicy that
-                    # must not exist.
-                    rule = Rule("none", "low",
-                                "ignored under ssl-passthrough; do NOT translate it "
-                                "into a BackendTLSPolicy -- the TLSRoute alone is the "
-                                "equivalent")
+                    # Verified against ingress-nginx v1.15.1: TLS connections
+                    # for a passthrough host are piped raw by the controller's
+                    # Go TCP proxy after reading SNI (pkg/tcpproxy/tcp.go), and
+                    # buildProxyPass forces an https:// upstream for passthrough
+                    # backends on the plain-HTTP path (template.go).
+                    if value.strip().upper() in ("", "HTTP", "HTTPS", "AUTO_HTTP"):
+                        rule = Rule("none", "low",
+                                    "no effect under ssl-passthrough (TLS is piped raw by SNI; "
+                                    "nginx forces https:// upstream anyway); do NOT translate it "
+                                    "into a BackendTLSPolicy -- the TLSRoute alone is the equivalent")
+                    else:
+                        rule = Rule("partial", "medium",
+                                    "ignored for TLS traffic under ssl-passthrough; only shapes "
+                                    "the plain-HTTP path, where nginx still forces an https/grpcs "
+                                    "upstream; check by hand")
                 if passthrough and short == "ssl-passthrough":
                     rule = Rule("partial", "medium",
-                                "TLSRoute (Experimental) on a TLS listener in Passthrough "
-                                "mode; also needs the controller's --enable-ssl-passthrough "
-                                "flag today, so confirm it is actually in effect")
+                                "TLSRoute (Experimental) on a Passthrough TLS listener. In "
+                                "ingress-nginx it takes effect only with the controller's "
+                                "--enable-ssl-passthrough flag, only for the '/' path, and dials "
+                                "the Service ClusterIP; without the flag nginx terminates TLS and "
+                                "re-encrypts to the backend instead -- check which one production has")
                 if rule.status == "core" and rule.severity == "low":
                     continue  # translates cleanly; not a risk
                 report.findings.append(Finding(
