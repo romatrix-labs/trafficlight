@@ -20,12 +20,19 @@ of Gateway API v1.7.0 (December 2026):
 
 from __future__ import annotations
 
+import glob as _glob
 import json
+import os
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable
 
 import yaml
+
+STDIN = "-"
+YAML_SUFFIXES = (".yaml", ".yml")
+MAX_LISTED = 10   # error / skipped lines shown in text output; JSON has all
 
 PREFIX = "nginx.ingress.kubernetes.io/"
 SEVERITY_ORDER = ["low", "medium", "high", "critical"]
@@ -152,8 +159,15 @@ class Finding:
 class Report:
     files: list[str] = field(default_factory=list)
     ingresses: int = 0
+    read: int = 0          # inputs that were read and parsed
     findings: list[Finding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)   # Helm / Go templates
+
+    @property
+    def complete(self) -> bool:
+        """True only when every input was read and audited."""
+        return not self.errors and not self.skipped
 
     def worst(self) -> str | None:
         if not self.findings:
@@ -186,15 +200,91 @@ def _ingresses(docs: Iterable) -> Iterable[dict]:
             yield doc
 
 
+def expand_inputs(args: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Turn command-line inputs into (files, errors).
+
+    A folder is searched for *.yaml / *.yml (hidden folders such as .git are
+    skipped). A glob pattern is expanded here as well, so `k8s/*.yaml` also
+    works in shells that pass it through unexpanded (PowerShell, cmd).
+    `-` means standard input.
+    """
+    files: list[str] = []
+    errors: list[str] = []
+    for arg in args:
+        if arg == STDIN:
+            files.append(STDIN)
+        elif os.path.isdir(arg):
+            found = []
+            for root, dirs, names in os.walk(arg):
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                found += [os.path.join(root, n) for n in sorted(names)
+                          if n.lower().endswith(YAML_SUFFIXES)]
+            if not found:
+                errors.append(f"{arg}: no .yaml or .yml files in this folder")
+            files += found
+        elif not os.path.exists(arg) and any(c in arg for c in "*?["):
+            matches = sorted(_glob.glob(arg, recursive=True))
+            if not matches:
+                errors.append(f"{arg}: no files match this pattern")
+            sub_files, sub_errors = expand_inputs(matches)
+            files += sub_files
+            errors += sub_errors
+        else:
+            files.append(arg)
+    return list(dict.fromkeys(files)), errors
+
+
+def _label(path: str) -> str:
+    return "<stdin>" if path == STDIN else path
+
+
+def _yaml_problem(exc: yaml.YAMLError) -> str:
+    mark = getattr(exc, "problem_mark", None)
+    where = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
+    problem = getattr(exc, "problem", None) or str(exc).splitlines()[0]
+    return f"invalid YAML: {problem}{where}"
+
+
+def _read(path: str) -> str:
+    if path == STDIN:
+        if sys.stdin is None or sys.stdin.isatty():
+            raise OSError("nothing on standard input; pipe manifests in, e.g. "
+                          "kubectl get ingress -A -o yaml | trafficlight audit --ingress -")
+        text = sys.stdin.read()
+        if not text.strip():
+            # e.g. `kubectl get ingress ... |` failed and printed nothing:
+            # auditing nothing must not look like a pass.
+            raise OSError("standard input was empty; did the command before the pipe fail?")
+        return text
+    return Path(path).read_text(encoding="utf-8", errors="replace")
+
+
+def _one_line(value: str, limit: int = 80) -> str:
+    lines = value.strip().splitlines() or [""]
+    text = lines[0].strip() + (" ..." if len(lines) > 1 else "")
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
 def audit_files(paths: Iterable[str]) -> Report:
     report = Report()
-    for p in paths:
-        report.files.append(p)
+    files, report.errors = expand_inputs(paths)
+    for p in files:
+        report.files.append(_label(p))
         try:
-            docs = list(yaml.safe_load_all(Path(p).read_text()))
-        except (OSError, yaml.YAMLError) as exc:
-            report.errors.append(f"{p}: {exc}")
+            text = _read(p)
+        except OSError as exc:
+            report.errors.append(f"{_label(p)}: {exc.strerror or exc}")
             continue
+        try:
+            docs = list(yaml.safe_load_all(text))
+        except yaml.YAMLError as exc:
+            if "{{" in text:
+                # A Helm / Go template is not YAML until it is rendered.
+                report.skipped.append(_label(p))
+            else:
+                report.errors.append(f"{_label(p)}: {_yaml_problem(exc)}")
+            continue
+        report.read += 1
         for ing in _ingresses(docs):
             report.ingresses += 1
             meta = ing.get("metadata") or {}
@@ -230,22 +320,49 @@ def audit_files(paths: Iterable[str]) -> Report:
                 if rule.status == "core" and rule.severity == "low":
                     continue  # translates cleanly; not a risk
                 report.findings.append(Finding(
-                    file=p, namespace=meta.get("namespace", "default"),
+                    file=_label(p), namespace=meta.get("namespace", "default"),
                     ingress=meta.get("name", "?"), annotation=short,
-                    value=value[:80], status=rule.status,
+                    value=_one_line(value), status=rule.status,
                     severity=rule.severity, note=rule.note))
     report.findings.sort(key=lambda f: (-SEVERITY_ORDER.index(f.severity),
                                         f.namespace, f.ingress, f.annotation))
     return report
 
 
+def _listed(items: list[str]) -> list[str]:
+    lines = [f"    {i}" for i in items[:MAX_LISTED]]
+    if len(items) > MAX_LISTED:
+        lines.append(f"    ... and {len(items) - MAX_LISTED} more (use --json for all)")
+    return lines
+
+
 def render_text(report: Report) -> str:
     out = [f"trafficlight audit --ingress: {report.ingresses} Ingress object(s) "
            f"in {len(report.files)} file(s)"]
-    for e in report.errors:
-        out.append(f"  error: {e}")
+    if report.errors:
+        out.append(f"  could not read {len(report.errors)} input(s):")
+        out += _listed(report.errors)
+    if report.skipped:
+        out.append(f"  skipped {len(report.skipped)} templated file(s); Helm templates "
+                   "are not YAML until rendered, so audit them with "
+                   "`helm template <chart> | trafficlight audit --ingress -`:")
+        out += _listed(report.skipped)
     if not report.findings:
-        out.append("No annotations that need a migration decision.")
+        # Never print an all-clear for inputs that were not read.
+        if not report.complete and not report.read:
+            out.append("Nothing was audited.")
+        elif not report.complete and not report.ingresses:
+            out.append(f"No Ingress objects in the {report.read} file(s) that could be "
+                       "read, but the result is incomplete: the inputs listed above "
+                       "were not audited.")
+        elif not report.complete:
+            out.append(f"No risky annotations in the {report.ingresses} Ingress object(s) "
+                       "that could be read, but the result is incomplete: the inputs "
+                       "listed above were not audited.")
+        elif not report.ingresses:
+            out.append("No Ingress objects found.")
+        else:
+            out.append("No annotations that need a migration decision.")
         return "\n".join(out)
     counts = {s: sum(f.severity == s for f in report.findings) for s in SEVERITY_ORDER}
     out.append("  " + "  ".join(f"{s}: {counts[s]}" for s in reversed(SEVERITY_ORDER)))
@@ -255,6 +372,8 @@ def render_text(report: Report) -> str:
                    f"{f.annotation}={f.value!s}")
         out.append(f"           {f.status}: {f.note}")
     out.append("")
+    if not report.complete:
+        out.append("Incomplete: the inputs listed above were not audited.")
     out.append("Static check only: it lists what needs a decision, it does not "
                "prove routing equivalence. Use `trafficlight diff` for that.")
     out.append(f"Gateway API statuses as of {GATEWAY_API_REF}.")
@@ -263,16 +382,20 @@ def render_text(report: Report) -> str:
 
 def render_json(report: Report) -> str:
     return json.dumps({
-        "gateway_api": GATEWAY_API_REF,
+        "gateway_api": GATEWAY_API_REF, "complete": report.complete,
         "files": report.files, "ingresses": report.ingresses,
         "worst": report.worst(), "errors": report.errors,
+        "skipped": report.skipped,
         "findings": [asdict(f) for f in report.findings]}, indent=2)
 
 
 def run(paths: list[str], as_json: bool, gate: str) -> int:
+    """Exit 2 if any input could not be read (never pass silently), else 1
+    when a finding is at or above the gate, else 0. Skipped templates are
+    reported but do not change the exit code."""
     report = audit_files(paths)
     print(render_json(report) if as_json else render_text(report))
-    if report.errors and not report.ingresses:
+    if report.errors:
         return 2
     worst = report.worst()
     if gate != "none" and worst and \

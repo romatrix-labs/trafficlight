@@ -180,12 +180,20 @@ post-migration equivalence audit are not part of this distribution.
 ## Audit ingress-nginx manifests before migrating
 
 ```
-trafficlight audit --ingress k8s/*.yaml          # text report, exit 1 at high+
+trafficlight audit --ingress k8s/                     # a folder: every *.yaml / *.yml in it
 trafficlight audit --ingress k8s/*.yaml --json --gate critical
+kubectl get ingress -A -o yaml | trafficlight audit --ingress -   # a live cluster
+helm template ./chart | trafficlight audit --ingress -            # a Helm chart
 ```
 
 Lists every `nginx.ingress.kubernetes.io/*` annotation that does not carry over
 to the Gateway API on its own (snippets, auth, IP allow-lists, capture-group
 rewrites, `use-regex`, cookie canaries, body-size limits, ...), ranked by
-severity. Annotations that translate cleanly are left out. This is a static
-check: it tells you what needs a decision, `trafficlight diff` proves the result.
+severity. Annotations that translate cleanly are left out. Statuses are checked
+against a named Gateway API release, printed with every report.
+
+It never prints an all-clear for input it did not read: unreadable files are
+listed and the exit code is 2, and Helm templates are listed as skipped until
+you render them and pipe them in. Exit 1 means a finding at or above `--gate`
+(default: high). This is a static check: it tells you what needs a decision,
+`trafficlight diff` proves the result.

@@ -130,3 +130,96 @@ def test_labels_track_current_gateway_api(tmp_path, capsys):
 def test_passthrough_false_is_not_reported(tmp_path):
     p = write(tmp_path, "off", {"nginx.ingress.kubernetes.io/ssl-passthrough": "false"})
     assert audit_files([p]).findings == []
+
+
+# --- inputs: folders, globs, stdin, templates (0.2.1) -----------------------
+
+def test_folder_is_walked_and_hidden_folders_are_skipped(tmp_path):
+    (tmp_path / "apps" / "shop").mkdir(parents=True)
+    (tmp_path / ".git").mkdir()
+    write(tmp_path / "apps" / "shop", "api", {"nginx.ingress.kubernetes.io/auth-url": "http://a"})
+    (tmp_path / "apps" / "web.yml").write_text(ING.format(
+        name="web", ann="    nginx.ingress.kubernetes.io/whitelist-source-range: '10.0.0.0/8'"))
+    write(tmp_path / ".git", "ignored", {"nginx.ingress.kubernetes.io/server-snippet": "x"})
+    (tmp_path / "README.md").write_text("not yaml")
+    r = audit_files([str(tmp_path)])
+    assert r.ingresses == 2 and r.complete
+    assert {f.annotation for f in r.findings} == {"auth-url", "whitelist-source-range"}
+
+
+def test_glob_pattern_is_expanded_even_when_the_shell_does_not(tmp_path):
+    write(tmp_path, "a", {"nginx.ingress.kubernetes.io/auth-url": "http://a"})
+    write(tmp_path, "b", {"nginx.ingress.kubernetes.io/limit-rps": "5"})
+    assert audit_files([str(tmp_path / "*.yaml")]).ingresses == 2
+    assert audit_files([str(tmp_path / "*.nothing")]).errors
+
+
+def test_stdin_takes_kubectl_list_output(monkeypatch, capsys):
+    import io
+    doc = ("apiVersion: v1\nkind: List\nitems:\n- apiVersion: networking.k8s.io/v1\n"
+           "  kind: Ingress\n  metadata:\n    name: live\n    namespace: prod\n"
+           "    annotations:\n      nginx.ingress.kubernetes.io/configuration-snippet: x\n")
+    monkeypatch.setattr("sys.stdin", io.StringIO(doc))
+    assert main(["audit", "--ingress", "-"]) == 1
+    assert "prod/live  configuration-snippet" in capsys.readouterr().out
+
+
+def test_helm_template_is_skipped_not_an_error(tmp_path, capsys):
+    p = tmp_path / "ingress.yaml"
+    p.write_text("{{- if .Values.ingress.enabled }}\napiVersion: networking.k8s.io/v1\n"
+                 "kind: Ingress\nmetadata:\n  annotations:\n"
+                 "    {{- toYaml .Values.ingress.annotations | nindent 4 }}\n{{- end }}\n")
+    r = audit_files([str(p)])
+    assert r.skipped and not r.errors and not r.complete
+    assert main(["audit", "--ingress", str(p)]) == 0
+    out = capsys.readouterr().out
+    assert "helm template" in out
+    assert "No annotations that need a migration decision" not in out
+
+
+def test_unreadable_input_never_prints_an_all_clear(tmp_path, capsys):
+    assert main(["audit", "--ingress", str(tmp_path / "missing.yaml")]) == 2
+    out = capsys.readouterr().out
+    assert "Nothing was audited" in out
+    assert "No annotations that need a migration decision" not in out
+
+
+def test_partial_read_exits_2_and_says_incomplete(tmp_path, capsys):
+    good = write(tmp_path, "ok", {"nginx.ingress.kubernetes.io/canary-weight": "10"})
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("kind: [unclosed")
+    assert main(["audit", "--ingress", good, str(bad)]) == 2
+    out = capsys.readouterr().out
+    assert "incomplete" in out.lower()
+    assert "No annotations that need a migration decision" not in out
+
+
+def test_folder_without_ingress_says_so(tmp_path, capsys):
+    (tmp_path / "svc.yaml").write_text("kind: Service\nmetadata: {name: s}\n")
+    assert main(["audit", "--ingress", str(tmp_path)]) == 0
+    assert "No Ingress objects found" in capsys.readouterr().out
+
+
+def test_empty_stdin_is_an_error_not_a_pass(monkeypatch, capsys):
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert main(["audit", "--ingress", "-"]) == 2
+    assert "standard input was empty" in capsys.readouterr().out
+
+
+def test_partly_templated_folder_reports_what_was_read(tmp_path, capsys):
+    (tmp_path / "svc.yaml").write_text("kind: Service\nmetadata: {name: s}\n")
+    (tmp_path / "ing.yaml").write_text("{{- if .Values.x }}\nkind: Ingress\n{{- end }}\n")
+    assert main(["audit", "--ingress", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "No Ingress objects in the 1 file(s) that could be read" in out
+    assert "Nothing was audited" not in out
+
+
+def test_multiline_values_are_shown_on_one_line(tmp_path):
+    p = tmp_path / "snip.yaml"
+    p.write_text("kind: Ingress\nmetadata:\n  name: s\n  annotations:\n"
+                 "    nginx.ingress.kubernetes.io/configuration-snippet: |\n"
+                 "      more_set_headers \"A: b\";\n      more_set_headers \"C: d\";\n")
+    f = by_key(audit_files([str(p)]))["configuration-snippet"]
+    assert "\n" not in f.value and f.value.endswith("...")

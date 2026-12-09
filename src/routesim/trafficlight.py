@@ -35,8 +35,10 @@ one it replaces does -- or get the exact requests where it does not.
   trafficlight diff old.conf new.conf       classified behavioural diff
   trafficlight diff old.conf new.conf --json    machine-readable, for a CI gate
   trafficlight audit nginx.conf             shadowed / unreachable routes
-  trafficlight audit --ingress k8s/*.yaml   ingress-nginx annotations with no
+  trafficlight audit --ingress k8s/         ingress-nginx annotations with no
                                             Gateway API equivalent
+  kubectl get ingress -A -o yaml | trafficlight audit --ingress -
+                                            the same, for a live cluster
   trafficlight explain nginx.conf "GET /api/users -H Host:example.com"
 
 `diff` classifies every difference D1-D12 by severity and exits 1 when one is
@@ -73,8 +75,10 @@ def build_parser() -> argparse.ArgumentParser:
                       "ingress-nginx annotations with no Gateway API equivalent")
     p_audit.add_argument("config", nargs="?",
                          help="nginx.conf to audit (omit when using --ingress)")
-    p_audit.add_argument("--ingress", nargs="+", metavar="YAML",
-                         help="audit Kubernetes Ingress manifests for migration risk")
+    p_audit.add_argument("--ingress", nargs="+", metavar="PATH",
+                         help="audit Kubernetes Ingress manifests for migration risk: "
+                              "files, folders (searched for *.yaml / *.yml), glob "
+                              "patterns, or - to read standard input")
     p_audit.add_argument("--gate", choices=["none", "critical", "high", "medium", "low"],
                          default="high",
                          help="with --ingress: exit 1 at this severity or worse (default: high)")
