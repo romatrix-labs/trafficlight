@@ -195,17 +195,32 @@ def audit_files(paths: Iterable[str]) -> Report:
         for ing in _ingresses(docs):
             report.ingresses += 1
             meta = ing.get("metadata") or {}
-            for key, value in (meta.get("annotations") or {}).items():
-                if not str(key).startswith(PREFIX):
-                    continue
-                short = key[len(PREFIX):]
-                rule = _classify(short, str(value))
+            ann = {str(k)[len(PREFIX):]: str(v)
+                   for k, v in (meta.get("annotations") or {}).items()
+                   if str(k).startswith(PREFIX)}
+            passthrough = ann.get("ssl-passthrough", "").strip().lower() == "true"
+            for short, value in ann.items():
+                rule = _classify(short, value)
+                if passthrough and short == "backend-protocol":
+                    # nginx proxies passthrough traffic at L4 and never
+                    # terminates TLS, so backend-protocol has no effect.
+                    # Translating it would create a BackendTLSPolicy that
+                    # must not exist.
+                    rule = Rule("none", "low",
+                                "ignored under ssl-passthrough; do NOT translate it "
+                                "into a BackendTLSPolicy -- the TLSRoute alone is the "
+                                "equivalent")
+                if passthrough and short == "ssl-passthrough":
+                    rule = Rule("partial", "medium",
+                                "TLSRoute (Experimental) on a TLS listener in Passthrough "
+                                "mode; also needs the controller's --enable-ssl-passthrough "
+                                "flag today, so confirm it is actually in effect")
                 if rule.status == "core" and rule.severity == "low":
                     continue  # translates cleanly; not a risk
                 report.findings.append(Finding(
                     file=p, namespace=meta.get("namespace", "default"),
                     ingress=meta.get("name", "?"), annotation=short,
-                    value=str(value)[:80], status=rule.status,
+                    value=value[:80], status=rule.status,
                     severity=rule.severity, note=rule.note))
     report.findings.sort(key=lambda f: (-SEVERITY_ORDER.index(f.severity),
                                         f.namespace, f.ingress, f.annotation))

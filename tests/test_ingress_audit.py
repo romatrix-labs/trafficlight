@@ -92,3 +92,18 @@ def test_shopfront_example_matches_ground_truth():
     assert "canary-by-header-pattern" in f                 # D4
     assert "app-root" in f                                 # D5
     assert "proxy-body-size" in f                          # D6
+
+
+def test_backend_protocol_is_downgraded_under_ssl_passthrough(tmp_path):
+    p = write(tmp_path, "kafka", {
+        "nginx.ingress.kubernetes.io/ssl-passthrough": "true",
+        "nginx.ingress.kubernetes.io/backend-protocol": "HTTPS"})
+    f = by_key(audit_files([p]))
+    assert f["backend-protocol"].severity == "low"
+    assert "BackendTLSPolicy" in f["backend-protocol"].note
+    assert f["ssl-passthrough"].severity == "medium"
+
+
+def test_backend_protocol_without_passthrough_is_unchanged(tmp_path):
+    p = write(tmp_path, "grpc", {"nginx.ingress.kubernetes.io/backend-protocol": "GRPC"})
+    assert by_key(audit_files([p]))["backend-protocol"].severity == "medium"
