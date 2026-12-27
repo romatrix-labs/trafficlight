@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `error_page`: a target that fails with an error of its own is answered with
+  that error, whatever code `error_page` sets. A second error gets a page only
+  with `recursive_error_pages on`, and a loop ends in a 500. `return 404 "text"`
+  is an ordinary response and gets no error page.
+- An edit in a location that every request is rewritten out of, such as a
+  `limit_except`, is now listed under **Not verified**. 0.2.3 said nothing.
+
 ## 0.2.3
 
 **Upgrade if you use `trafficlight diff` as a check.** Earlier versions could

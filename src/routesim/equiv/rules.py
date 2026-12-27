@@ -23,6 +23,13 @@ _URI_RE = re.compile(r"\$(?:\{(?:uri|document_uri|request_uri)\}"
                      r"|(?:uri|document_uri|request_uri)(?![A-Za-z0-9_]))")
 
 
+#: Not worth naming for a location that requests only pass through: rewrite
+#: rules, which are compared one by one (see `Rule`), and logging.
+_SEEN_IN_PASSING = frozenset({
+    "rewrite", "if", "break",
+    "access_log", "error_log", "log_not_found", "log_subrequest", "rewrite_log"})
+
+
 @dataclass(frozen=True)
 class Rule:
     key: tuple          # what the rule does and where; line numbers excluded
@@ -112,8 +119,12 @@ def _map_paths(source: str, pattern: str) -> tuple:
 
 def changed_locations(before: Config, after: Config) -> tuple:
     """Location blocks edited or present on one side only, nested and named
-    ones included: ([(edge, label), ...] before, the same for after)."""
-    def collect(config: Config) -> dict:
+    ones included: ([(edge, label, extra), ...] before, the same for after).
+
+    `extra` names the directives, other than rewrite rules, that the same block
+    on the other side does not have; empty when there is no such block.
+    """
+    def collect(config: Config, blocks: dict) -> dict:
         found: dict = {}
         for server in config.servers:
             key = _server_key(server, config)
@@ -123,12 +134,22 @@ def changed_locations(before: Config, after: Config) -> tuple:
                 path = above + (location_id(loc),)
                 sig = (loc.kind.value, tuple(_sig(d) for d in loc.directives))
                 found[(key, path, sig)] = ((key, location_id(loc)), loc.label)
+                blocks[(key, path)] = [s for s in sig[1] if s[0] not in _SEEN_IN_PASSING]
                 pending.extend((path, child) for child in loc.children)
         return found
 
-    b, a = collect(before), collect(after)
-    return ([v for k, v in b.items() if k not in a],
-            [v for k, v in a.items() if k not in b])
+    blocks_b: dict = {}
+    blocks_a: dict = {}
+    b, a = collect(before, blocks_b), collect(after, blocks_a)
+
+    def extra(where: tuple, mine: dict, theirs: dict) -> tuple:
+        if where not in theirs:
+            return ()
+        return tuple(dict.fromkeys(
+            s[0] for s in mine[where] if s not in theirs[where]))
+
+    return ([(*v, extra(k[:2], blocks_b, blocks_a)) for k, v in b.items() if k not in a],
+            [(*v, extra(k[:2], blocks_a, blocks_b)) for k, v in a.items() if k not in b])
 
 
 def changed_rules(before: Config, after: Config) -> tuple:

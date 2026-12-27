@@ -168,3 +168,25 @@ def test_strict_passes_an_unchanged_config_with_unevaluated_rules(tmp_path):
 def test_strict_fails_an_include_that_only_one_side_has(tmp_path):
     flags = ("--strict", "--allow-missing-includes")
     assert run_diff(tmp_path, PLAIN % "", PLAIN % "include absent.inc;", *flags) == 1
+
+
+# ---- locations a request only passes through -------------------------------
+
+PASSING = """http { server { listen 80; server_name a.com;
+  location /old { rewrite ^/old(.*)$ /new$1 last; proxy_pass http://b; %s }
+  location / { return 404; } } }"""
+
+
+@pytest.mark.parametrize("edit", ["limit_except GET { deny all; }", "proxy_cache z;"])
+def test_an_edit_in_a_location_that_only_rewrites_is_named(edit):
+    """nginx refuses a POST to /old here (measured on 1.28.3) although every
+    GET leaves the block. Found by the edit fuzzer; 0.2.3 said nothing."""
+    for a, b in ((PASSING % "", PASSING % edit), (PASSING % edit, PASSING % "")):
+        cmp = compare(load_string(a), load_string(b))
+        assert cmp.unverified_edits == 1
+        assert "rewritten on" in cmp.unsimulable[0].reasons[0]
+
+
+def test_logging_in_such_a_location_is_still_ignored():
+    cmp = compare(load_string(PASSING % ""), load_string(PASSING % "access_log off;"))
+    assert cmp.unverified_edits == 0

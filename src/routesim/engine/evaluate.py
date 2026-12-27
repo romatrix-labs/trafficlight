@@ -46,7 +46,7 @@ _TERMINAL = "terminal"    # outcome already set (return / redirect / proxy)
 
 
 #: nginx aborts an internal-redirect chain rather than looping forever.
-MAX_ERROR_PAGE_DEPTH = 5
+MAX_ERROR_PAGE_DEPTH = 10
 
 
 def _split_after_authority(url: str) -> tuple:
@@ -62,7 +62,7 @@ def _is_bodyless(status: int) -> bool:
     return status == 204 or status == 304 or 100 <= status < 200
 
 
-def evaluate(config: Config, request: Request, _depth: int = 0,
+def evaluate(config: Config, request: Request, *,
              fs: Optional[VirtualFS] = None, _internal: bool = False) -> Trace:
     """Resolve `request` against `config`.
 
@@ -73,7 +73,7 @@ def evaluate(config: Config, request: Request, _depth: int = 0,
     engine = _Engine(config, request, fs=fs, internal=_internal)
     trace = engine.run()
     engine.finish_headers()
-    return _apply_error_page(config, request, trace, _depth, fs)
+    return _apply_error_page(config, request, trace, fs)
 
 
 def evaluate_fallback(config: Config, request: Request, trace: Trace) -> Optional[Trace]:
@@ -92,7 +92,7 @@ def evaluate_fallback(config: Config, request: Request, trace: Trace) -> Optiona
     engine = _Engine(config, request, internal=True)
     result = engine.run(start_named=target)
     engine.finish_headers()
-    return result
+    return _apply_error_page(config, request, result)
 
 
 def _error_pages_for(trace: Trace, server) -> list:
@@ -111,62 +111,100 @@ def _error_pages_for(trace: Trace, server) -> list:
     return pages
 
 
+def _recurses(trace: Trace, server) -> bool:
+    """`recursive_error_pages`, innermost setting first; off by default."""
+    lm = trace.location
+    chain = []
+    if lm is not None and lm.location is not None:
+        chain = list(reversed(lm.chain or [lm.location]))
+    for directives in [loc.directives for loc in chain] + [server.directives]:
+        for node in directives:
+            if node.get("directive") == "recursive_error_pages":
+                return node.get("args") == ["on"]
+    return False
+
+
+def _is_error_response(outcome) -> bool:
+    """Whether nginx generated this error itself.
+
+    `return 404;` is one. `return 404 "text";` is an ordinary response with an
+    unusual status: no `error_page` applies to it. An empty text counts as none.
+    """
+    return (outcome is not None and outcome.kind == "return"
+            and not getattr(outcome, "body", None))
+
+
 def _apply_error_page(config: Config, request: Request, trace: Trace,
-                      depth: int, fs: Optional[VirtualFS] = None) -> Trace:
+                      fs: Optional[VirtualFS] = None) -> Trace:
     """Serve an `error_page` target in place of an error response.
 
     Without `=` the *status is preserved* and only the body changes, which is
     why a differential comparison that looks at status alone cannot observe
     this directive at all.
+
+    Two rules decide the status, both measured on 1.28.3. The code an
+    `error_page` sets holds only while its target answers normally: a target
+    that fails with an error of its own answers with that error. And unless
+    `recursive_error_pages` is on, that second error gets no page.
     """
-    outcome = trace.outcome
-    if outcome is None or outcome.kind != "return":
-        return trace
-    status = getattr(outcome, "status", 0)
-    if not status or trace.server is None or trace.server.server is None:
-        return trace
+    current = trace
+    #: nginx's r->err_status: what the response will be sent with, if anything
+    forced: Optional[int] = None
+    first: Optional[int] = None
+    recursing = False
+    hops = 0
 
-    server = trace.server.server
-    page = next((p for p in _error_pages_for(trace, server) if status in p.codes),
-                None)
-    if page is None:
-        return trace
+    while _is_error_response(current.outcome):
+        status = getattr(current.outcome, "status", 0)
+        if not status or current.server is None or current.server.server is None:
+            break
+        server = current.server.server
+        page = next((p for p in _error_pages_for(current, server)
+                     if status in p.codes), None)
+        if page is None or (hops and not recursing):
+            break
+        if hops >= MAX_ERROR_PAGE_DEPTH:
+            trace.add("error-page", f"aborted after {MAX_ERROR_PAGE_DEPTH} internal "
+                                    "redirects (cycle)")
+            # nginx gives up with a 500 of its own, which gets no page either.
+            trace.outcome = ReturnOutcome(
+                kind="return", summary="HTTP 500 (error_page cycle)", status=500)
+            return trace
+        recursing = _recurses(current, server)
 
-    if depth >= MAX_ERROR_PAGE_DEPTH:
-        trace.add("error-page", f"aborted after {MAX_ERROR_PAGE_DEPTH} internal "
-                                "redirects (cycle)")
-        return trace
+        trace.add("error-page",
+                  f"{status} -> {page.target}"
+                  + (f" (status {page.override})" if page.override is not None else
+                     " (handler status)" if page.use_handler_status else
+                     f" (status {status} preserved)"))
 
-    trace.add("error-page",
-              f"{status} -> {page.target}"
-              + (f" (status {page.override})" if page.override is not None else
-                 " (handler status)" if page.use_handler_status else
-                 f" (status {status} preserved)"))
-
-    if page.target.startswith("@"):
-        engine = _Engine(config, request, fs=fs, internal=True)
-        sub = engine.run(start_named=page.target)
+        named = page.target.startswith("@")
+        engine = _Engine(config, request if named else request.with_uri(page.target),
+                         fs=fs, internal=True)
+        sub = engine.run(start_named=page.target) if named else engine.run()
         engine.finish_headers()
         if sub.outcome is None:
-            return trace
-    else:
-        sub = evaluate(config, request.with_uri(page.target), depth + 1, fs=fs,
-                       _internal=True)
-        if sub.outcome is None:
-            return trace
+            break
 
-    trace.headers_added, trace.header_list = sub.headers_added, sub.header_list
-    trace.steps.extend(sub.steps)
-    trace.unresolved.update(sub.unresolved)
-    trace.rules_hit.update(sub.rules_hit)
-    handler_status = getattr(sub.outcome, "status", None)
-    final = page.resolve_status(status, handler_status)
+        first = first or status
+        forced = (None if page.use_handler_status
+                  else page.override if page.override is not None else status)
+        trace.headers_added, trace.header_list = sub.headers_added, sub.header_list
+        trace.steps.extend(sub.steps)
+        trace.unresolved.update(sub.unresolved)
+        trace.rules_hit.update(sub.rules_hit)
+        current = sub
+        hops += 1
 
-    new = sub.outcome
-    if new.kind == "return":
-        new = replace(new, status=final,
-                      summary=f"{new.summary} (via error_page {status})")
-    trace.outcome = new
+    if hops:
+        new = current.outcome
+        if new.kind == "return":
+            own = getattr(new, "status", 0)
+            failed = _is_error_response(new) and own >= 400
+            final = own if failed or forced is None else forced
+            new = replace(new, status=final,
+                          summary=f"{new.summary} (via error_page {first})")
+        trace.outcome = new
     return trace
 
 

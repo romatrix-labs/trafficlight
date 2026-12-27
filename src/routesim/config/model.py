@@ -82,13 +82,6 @@ class ErrorPage:
     override: Optional[int] = None      # `=STATUS`
     use_handler_status: bool = False    # bare `=`
 
-    def resolve_status(self, original: int, handler_status: Optional[int]) -> int:
-        if self.override is not None:
-            return self.override
-        if self.use_handler_status and handler_status is not None:
-            return handler_status
-        return original
-
 
 def parse_error_pages(directives: list) -> list[ErrorPage]:
     """Read every `error_page` in a directive list, in source order."""

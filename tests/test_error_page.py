@@ -99,18 +99,73 @@ def test_an_unknown_named_target_does_not_crash(route_fn):
 # ---- loop safety -----------------------------------------------------------
 
 def test_a_self_referential_error_page_terminates(route_fn):
-    """`error_page 404 /loop` where /loop itself 404s. nginx aborts the chain;
-    so must we, rather than recursing forever."""
+    """`error_page 404 /loop` where /loop itself 404s. By default the second
+    error gets no page; with `recursive_error_pages` nginx gives up with a 500."""
     conf = """
-    http { server { listen 80; server_name t;
+    http { server { listen 80; server_name t; %s
       error_page 404 /loop;
       location /loop { return 404; }
       location / { return 404; }
     } }
     """
-    trace = route_fn(conf, "GET /x -H Host:t")
-    assert trace.outcome is not None
+    trace = route_fn(conf % "", "GET /x -H Host:t")
+    assert trace.outcome.status == 404
+    assert not any("cycle" in s.detail for s in trace.steps)
+    trace = route_fn(conf % "recursive_error_pages on;", "GET /x -H Host:t")
+    assert trace.outcome.status == 500
     assert any("cycle" in s.detail for s in trace.steps if s.phase == "error-page")
+
+
+# ---- which status is sent; every row measured on nginx 1.28.3 ---------------
+
+STATUS = """http { server { listen 80; server_name t; error_page 404 %s;
+  location / { return 404; } location = /oops { %s } location @o { %s } } }"""
+
+
+@pytest.mark.parametrize("target", ["/oops", "@o"])
+@pytest.mark.parametrize("code, page, expected", [
+    ("=200", "return 404;", 404),        # the page fails: its own error is sent
+    ("=200", "return 403;", 403),
+    ("=503", "return 500;", 500),
+    ("", "return 403;", 403),
+    ("=", "return 403;", 403),
+    ("=200", 'return 403 "";', 403),     # empty text is no text
+    ("=200", 'return 403 "t";', 200),    # a text makes it an ordinary response
+    ("", 'return 403 "t";', 404),
+    ("=", 'return 403 "t";', 403),
+    ("=503", "return 200;", 503),
+    ("", "return 200;", 404),
+    ("=", 'return 201 "t";', 201),
+])
+def test_a_failing_error_page_answers_with_its_own_status(
+        route_fn, target, code, page, expected):
+    out = route_fn(STATUS % (f"{code} {target}", page, page), "GET /x -H Host:t").outcome
+    assert out.status == expected
+
+
+def test_an_error_page_does_not_apply_to_a_return_with_text(route_fn):
+    conf = """http { server { listen 80; server_name t; error_page 404 =200 /oops;
+      location / { return 404 "mine"; } location = /oops { return 200 "page"; } } }"""
+    out = route_fn(conf, "GET /x -H Host:t").outcome
+    assert (out.status, out.body) == (404, "mine")
+
+
+CHAIN = """http { server { listen 80; server_name t; %s
+  error_page 404 =503 /a; error_page 403 %s /b;
+  location / { return 404; } location = /a { return 403; }
+  location = /b { return 200 "b"; } } }"""
+
+
+@pytest.mark.parametrize("recursive, second, expected", [
+    ("", "=201", (403, None)),           # off by default: the second gets no page
+    ("recursive_error_pages on;", "=201", (201, "b")),
+    ("recursive_error_pages on;", "", (403, "b")),
+    ("recursive_error_pages on;", "=", (200, "b")),
+])
+def test_a_second_error_gets_a_page_only_when_recursive(
+        route_fn, recursive, second, expected):
+    out = route_fn(CHAIN % (recursive, second), "GET /x -H Host:t").outcome
+    assert (out.status, out.body) == expected
 
 
 # ---- bodyless statuses -----------------------------------------------------

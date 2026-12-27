@@ -223,6 +223,11 @@ def _behaviour(config: Config, probe: Probe, hits: set) -> Behaviour:
 
 def _record_hits(trace, b: Behaviour, hits: set) -> None:
     hits |= trace.rules_hit
+    if trace.locations_visited:
+        last = trace.locations_visited[-1]
+        for loc in last.chain or [last.location]:
+            if loc is not None:
+                hits.add(("answered", b.server, location_id(loc)))
     for match in trace.locations_visited:
         for loc in match.chain or [match.location]:
             if loc is not None:
@@ -295,10 +300,17 @@ def _unexercised(before: Config, after: Config, hits_before: set,
                 side, label=name))
     for side, found, hits in zip(("before", "after"), changed_locations(before, after),
                                  (hits_before, hits_after)):
-        for edge, label in found:
+        for edge, label, extra in found:
             if ("location", *edge) not in hits:
                 out.append(Unsimulable(
                     edge, ("edited location that no generated request reached",),
+                    side, label=label))
+            elif extra and ("answered", *edge) not in hits:
+                # Every request left it through a rewrite, so nothing compared
+                # these. nginx still applies some, `limit_except` for one.
+                out.append(Unsimulable(
+                    edge, (f"edited {', '.join(extra)}, but every generated "
+                           "request was rewritten on to another location",),
                     side, label=label))
     return out
 
