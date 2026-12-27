@@ -51,6 +51,20 @@ SEVERITY_ORDER = {CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3}
 _FACET_CLASSES = ("D9", "D10", "D11")
 
 
+def _name(d) -> str:
+    return TAXONOMY[d.cls][0] + (", same handling" if d.same_handling else "")
+
+
+def _severity(d) -> str:
+    """Low when only the matching block changed.
+
+    Splitting one path out of `/api/` to raise its upload limit moves that path
+    to a new location by design. Calling it Critical fails the gate for a
+    request that reaches the same upstream with the same URI.
+    """
+    return LOW if d.same_handling else TAXONOMY[d.cls][1]
+
+
 @dataclass(frozen=True)
 class Divergence:
     """One class of difference, observed on one probe.
@@ -64,14 +78,17 @@ class Divergence:
     before: str
     after: str
     scope: str = ""
+    #: D1/D6 only: another block answered, and nothing else about the request
+    #: changed that is not reported as a finding of its own.
+    same_handling: bool = False
 
     @property
     def name(self) -> str:
-        return TAXONOMY[self.cls][0]
+        return _name(self)
 
     @property
     def severity(self) -> str:
-        return TAXONOMY[self.cls][1]
+        return _severity(self)
 
 
 @dataclass
@@ -90,14 +107,15 @@ class Finding:
     witnesses: list = field(default_factory=list)   # Probe objects
     count: int = 0
     variants: int = 1                               # distinct before->after shapes
+    same_handling: bool = False                     # see Divergence
 
     @property
     def name(self) -> str:
-        return TAXONOMY[self.cls][0]
+        return _name(self)
 
     @property
     def severity(self) -> str:
-        return TAXONOMY[self.cls][1]
+        return _severity(self)
 
     @property
     def sort_key(self) -> tuple:
@@ -126,8 +144,8 @@ def compare(before, after, *, locations_before: set, locations_after: set) -> li
     out: list = []
     scope = before.location or after.location or before.server or "(server root)"
 
-    def note(cls: str, was, now, where: str = None) -> None:
-        out.append(Divergence(cls, str(was), str(now), where or scope))
+    def note(cls: str, was, now, where: str = None, same: bool = False) -> None:
+        out.append(Divergence(cls, str(was), str(now), where or scope, same))
 
     if before.server != after.server:
         # A different server block answered: the name/port binding moved. That
@@ -146,7 +164,8 @@ def compare(before, after, *, locations_before: set, locations_after: set) -> li
         # there.
         note("D6" if both_declare else "D1",
              before.location or "(server root)", after.location or "(server root)",
-             where=before.location or after.location or "(server root)")
+             where=before.location or after.location or "(server root)",
+             same=_same_handling(before, after))
 
     if before.action != after.action or before.status != after.status \
             or before.body != after.body \
@@ -156,9 +175,17 @@ def compare(before, after, *, locations_before: set, locations_after: set) -> li
         # Only meaningful when the terminal action is the same on both sides:
         # "the upstream changed" is not a useful thing to say about a request
         # that stopped being proxied at all -- D5 already said that.
+        if before.action in ("static", "try_files") and (
+                before.upstream_uri != after.upstream_uri
+                or before.try_code != after.try_code
+                or _files(before) != _files(after)):
+            note("D5", _files_summary(before, after), _files_summary(after, before))
         if before.action == "proxy":
-            if before.upstream != after.upstream:
-                note("D2", before.upstream or "(none)", after.upstream or "(none)")
+            if (before.upstream != after.upstream
+                    or before.upstream_detail != after.upstream_detail):
+                note("D2", *_upstreams(before, after))
+            elif before.balancing != after.balancing:
+                note("D10", *_facet_delta(before.balancing, after.balancing))
             if before.upstream_uri != after.upstream_uri:
                 note("D3", before.upstream_uri or "(empty)",
                      after.upstream_uri or "(empty)")
@@ -179,6 +206,14 @@ def compare(before, after, *, locations_before: set, locations_after: set) -> li
             note(cls, was, now)
 
     dropped = set(before.unmodelled) - set(after.unmodelled)
+    if before.fallback is not None and after.fallback is not None:
+        # Same try_files, so what differs is what answers a missing file.
+        seen = {(d.cls, d.before, d.after) for d in out}
+        for d in compare(before.fallback, after.fallback,
+                         locations_before=locations_before,
+                         locations_after=locations_after):
+            if (d.cls, d.before, d.after) not in seen:
+                out.append(d)
     if dropped:
         # Critical on purpose. The engine cannot evaluate what these directives
         # did, so their removal is a behaviour change of *unknown size* -- the
@@ -186,6 +221,56 @@ def compare(before, after, *, locations_before: set, locations_after: set) -> li
         note("D12", _pairs(tuple(sorted(dropped))), "(dropped)")
 
     return out
+
+
+#: Directives that decide which file a static or try_files request gets.
+FILE_DIRECTIVES = ("root", "alias", "index", "try_files", "autoindex")
+
+
+def _files(b) -> tuple:
+    return tuple(e for e in b.residual if e[0] in FILE_DIRECTIVES)
+
+
+def _files_summary(b, other) -> str:
+    """The terminal action, plus the file directives the other side lacks."""
+    theirs = dict(_files(other))
+    own = [f"{name} {' '.join(node[1])}" for name, nodes in _files(b)
+           if theirs.get(name) != nodes for node in nodes]
+    text = b.summary() + (f" ={b.try_code}" if b.try_code else "")
+    return text + (f" [{'; '.join(own)}]" if own else "")
+
+
+def _upstreams(before, after) -> tuple:
+    def text(b) -> str:
+        name = b.upstream or "(none)"
+        if before.upstream != after.upstream or not b.upstream_detail:
+            return name
+        scheme, servers = b.upstream_detail
+        return f"{scheme}://{name}" + (f" ({', '.join(servers)})" if servers else "")
+    return text(before), text(after)
+
+
+def _same_handling(before, after) -> bool:
+    """True when a changed location changed nothing else that goes unreported.
+
+    Deliberately strict: a gap on either side, or any directive this tool does
+    not compare (`proxy_cache`, `internal`, a different `root`), keeps the full
+    severity. Headers, limits and TLS may differ -- each is its own finding.
+    """
+    return (before.is_simulable and after.is_simulable
+            and before.server == after.server
+            and before.action == after.action
+            and before.status == after.status
+            and before.body == after.body
+            and before.redirect_target == after.redirect_target
+            and before.upstream == after.upstream
+            and before.upstream_uri == after.upstream_uri
+            and before.rewrite_chain == after.rewrite_chain
+            and before.upstream_detail == after.upstream_detail
+            and before.balancing == after.balancing
+            and before.try_code == after.try_code
+            and before.fallback == after.fallback
+            and before.residual == after.residual)
 
 
 def corpus_level(reach_before: dict, reach_after: dict,
@@ -239,12 +324,13 @@ def aggregate(rows: list) -> list:
     for probe, divergences in rows:
         for d in divergences:
             key = ((d.cls, d.before, d.after) if d.cls in _FACET_CLASSES
-                   else (d.cls, d.scope))
+                   else (d.cls, d.scope, d.same_handling))
             finding = groups.get(key)
             if finding is None:
                 # The first observation supplies the example shown in the
                 # report; witnesses below make it reproducible.
-                finding = groups[key] = Finding(d.cls, d.before, d.after, scope=d.scope)
+                finding = groups[key] = Finding(d.cls, d.before, d.after, scope=d.scope,
+                                                same_handling=d.same_handling)
                 finding._shapes = set()
                 finding._scopes = set()
             finding.count += 1

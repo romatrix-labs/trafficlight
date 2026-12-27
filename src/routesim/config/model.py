@@ -213,6 +213,23 @@ class MapBlock:
 
 
 @dataclass
+class GeoBlock:
+    """`geo [$address] $variable { ... }` -- a variable set by client address.
+
+    A simulated request has no client address, so the engine evaluates one
+    client: the one outside every listed range. `values` holds everything the
+    variable could be, so a result that is the same for all of them can be told
+    from one that is not.
+    """
+
+    variable: str
+    default: str = ""                 # nginx's own default is the empty string
+    values: list[str] = field(default_factory=list)
+    #: (network, value) as written, so an edited range can be told apart
+    entries: list[tuple] = field(default_factory=list)
+
+
+@dataclass
 class Refusal:
     """One reason nginx would refuse to start with this config."""
     kind: str      # "duplicate-location" | "regex" | "return" | "listen" | ...
@@ -228,7 +245,12 @@ class Config:
     servers: list[Server] = field(default_factory=list)
     upstreams: dict[str, Upstream] = field(default_factory=dict)
     maps: list[MapBlock] = field(default_factory=list)
+    geos: list[GeoBlock] = field(default_factory=list)
     http_directives: list[Directive] = field(default_factory=list)
+    #: `stream` and `mail` blocks: outside HTTP routing, kept to notice edits
+    other_blocks: list[Directive] = field(default_factory=list)
+    #: `include` targets that do not exist here, one entry per occurrence.
+    missing_includes: list[str] = field(default_factory=list)
     # Non-fatal issues encountered while normalizing (e.g. a regex nginx accepts
     # but Python's `re` rejects). Surfaced by the CLI rather than raised.
     warnings: list[str] = field(default_factory=list)

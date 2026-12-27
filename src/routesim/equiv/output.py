@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 
 from ..config.fragment import SYNTHETIC
 from .classify import CRITICAL, HIGH, LOW, MEDIUM
@@ -53,7 +54,7 @@ class _Paint:
 
 
 def render_text(cmp, before_name: str, after_name: str, *, gate: str = "high",
-                verbose: bool = False, stream=None) -> str:
+                strict: bool = False, verbose: bool = False, stream=None) -> str:
     """The human report. Returns the text; also writes it if `stream` is given."""
     p = _Paint(_supports_colour(stream) if stream is not None else False)
     out: list = []
@@ -74,6 +75,9 @@ def render_text(cmp, before_name: str, after_name: str, *, gate: str = "high",
                        "not the file as deployed"))
         w("")
 
+    if cmp.missing_includes:
+        _missing_includes(cmp, before_name, after_name, w, p)
+
     cov = cmp.coverage
     if cov is not None and cov.measured:
         w(f"  Analyzed {p.bold(f'{cmp.total:,}')} requests · "
@@ -91,8 +95,16 @@ def render_text(cmp, before_name: str, after_name: str, *, gate: str = "high",
 
     if not cmp.findings:
         if cov is not None and cov.measured:
-            w("  " + p.green(f"✓ no divergences across {cmp.total:,} requests "
-                             f"covering {cov.percent}% of match edges"))
+            claim = (f"no divergences across {cmp.total:,} requests "
+                     f"covering {cov.percent}% of match edges")
+            if cmp.unsimulable:
+                # A green tick above a list of unverified regions reads as a
+                # pass to anyone who stops at the first line.
+                n = len(cmp.unsimulable)
+                w("  " + p.yellow(f"? {claim}, but {n} region{'s' if n != 1 else ''} "
+                                  "could not be verified (listed below)"))
+            else:
+                w("  " + p.green(f"✓ {claim}"))
         else:
             w("  " + p.yellow("? nothing to compare: neither configuration "
                               "declares a location"))
@@ -141,7 +153,7 @@ def render_text(cmp, before_name: str, after_name: str, *, gate: str = "high",
                  sorted(counts.items(), key=lambda kv: ["Critical", "High", "Medium",
                                                         "Low"].index(kv[0]))]
         blocking = cmp.blocking(gate)
-        code = 1 if blocking else 0
+        code = cmp.exit_code(gate, strict)
         summary = (f"  {len(cmp.findings)} divergence"
                    f"{'s' if len(cmp.findings) != 1 else ''} · "
                    f"{' · '.join(parts)} · exit {code}")
@@ -149,7 +161,13 @@ def render_text(cmp, before_name: str, after_name: str, *, gate: str = "high",
         if not blocking:
             w(p.dim(f"  (gate '{gate}' does not block on these classes)"))
     else:
-        w(p.green(f"  0 divergences · exit 0"))
+        code = cmp.exit_code(gate, strict)
+        w((p.red if code else p.green)(f"  0 divergences · exit {code}"))
+    edits = cmp.unverified_edits
+    if edits:
+        what = f"  {edits} edit{'s' if edits != 1 else ''} not verified"
+        w(p.red(what + " (--strict)") if strict
+          else p.yellow(what + "; --strict makes this fail"))
     w("")
 
     text = "\n".join(out)
@@ -158,9 +176,22 @@ def render_text(cmp, before_name: str, after_name: str, *, gate: str = "high",
     return text
 
 
+def _missing_includes(cmp, before_name: str, after_name: str, w, p) -> None:
+    """Name every include that was skipped, and any that only one side has."""
+    counts = {side: Counter(cmp.missing_includes.get(side, []))
+              for side in ("before", "after")}
+    for name in sorted(set(counts["before"]) | set(counts["after"])):
+        was, now = counts["before"][name], counts["after"][name]
+        note = "not found, so its directives were not evaluated"
+        if was != now:
+            note += f"; included {was}x before and {now}x after"
+        w("  " + p.yellow(f"! include {name}: {note}"))
+    w("")
+
+
 def render_json(cmp, before_name: str, after_name: str, *, gate: str = "high",
-                stream=None) -> str:
-    payload = cmp.as_dict(gate=gate)
+                strict: bool = False, stream=None) -> str:
+    payload = cmp.as_dict(gate=gate, strict=strict)
     payload["before"] = before_name
     payload["after"] = after_name
     text = json.dumps(payload, indent=2, sort_keys=False)

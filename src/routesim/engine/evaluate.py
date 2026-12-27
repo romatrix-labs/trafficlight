@@ -70,8 +70,29 @@ def evaluate(config: Config, request: Request, _depth: int = 0,
     directory indexes) are resolved against that virtual filesystem instead of
     being reported unresolved. See `engine/fs.py`.
     """
-    trace = _Engine(config, request, fs=fs, internal=_internal).run()
+    engine = _Engine(config, request, fs=fs, internal=_internal)
+    trace = engine.run()
+    engine.finish_headers()
     return _apply_error_page(config, request, trace, _depth, fs)
+
+
+def evaluate_fallback(config: Config, request: Request, trace: Trace) -> Optional[Trace]:
+    """What answers when `try_files` finds no file, or None if nothing does.
+
+    `evaluate` stops at the `try_files` because whether a file exists is not in
+    the config. The fallback is, and it is where most dynamic requests go.
+    """
+    target = getattr(trace.outcome, "fallback_uri", None)
+    if not target:
+        return None
+    if not target.startswith("@"):
+        if not target.startswith("/"):
+            return None
+        return evaluate(config, request.with_uri(target), _internal=True)
+    engine = _Engine(config, request, internal=True)
+    result = engine.run(start_named=target)
+    engine.finish_headers()
+    return result
 
 
 def _error_pages_for(trace: Trace, server) -> list:
@@ -123,7 +144,9 @@ def _apply_error_page(config: Config, request: Request, trace: Trace,
                  f" (status {status} preserved)"))
 
     if page.target.startswith("@"):
-        sub = _Engine(config, request, fs=fs, internal=True).run(start_named=page.target)
+        engine = _Engine(config, request, fs=fs, internal=True)
+        sub = engine.run(start_named=page.target)
+        engine.finish_headers()
         if sub.outcome is None:
             return trace
     else:
@@ -132,7 +155,10 @@ def _apply_error_page(config: Config, request: Request, trace: Trace,
         if sub.outcome is None:
             return trace
 
+    trace.headers_added, trace.header_list = sub.headers_added, sub.header_list
     trace.steps.extend(sub.steps)
+    trace.unresolved.update(sub.unresolved)
+    trace.rules_hit.update(sub.rules_hit)
     handler_status = getattr(sub.outcome, "status", None)
     final = page.resolve_status(status, handler_status)
 
@@ -168,6 +194,8 @@ class _Engine:
         )
         self.trace.warnings.extend(config.warnings)
         self.vars = Variables(config, request)
+        self.trace.rules_hit = self.vars.rules_hit
+        self.trace.unresolved = self.vars.unresolved   # same object, filled as we go
         self.original_uri = request.uri   # raw, undecoded -> $request_uri, no-URI proxy
         # Two flavors of "the URI was rewritten":
         #  * uri_rewritten     -- did *this* location rewrite it? (per-location;
@@ -180,6 +208,7 @@ class _Engine:
         self._rewrite_cache: dict[str, re.Pattern] = {}
         self.root: Optional[str] = None
         self.break_rewrites = False
+        self._if_headers: list = []     # headers set inside an `if` that was taken
 
     # ---- orchestration -----------------------------------------------------
 
@@ -320,14 +349,16 @@ class _Engine:
 
     # ---- rewrite phase -----------------------------------------------------
 
-    def _rewrite_phase(self, directives: list[dict], phase: str) -> str:
+    def _rewrite_phase(self, directives: list[dict], phase: str,
+                       in_if: bool = False) -> str:
         for node in directives:
             d = node["directive"]
             args = node.get("args", [])
             if d == "set":
                 if len(args) >= 2:
-                    self.vars.set(args[0], self.vars.expand(args[1]))
-                    self.trace.add(phase, f"set {args[0]} = {self.vars.get(args[0])!r}")
+                    self.vars.set_from(args[0], args[1])
+                    with self.vars.isolated():
+                        self.trace.add(phase, f"set {args[0]} = {self.vars.get(args[0])!r}")
             elif d == "return":
                 self._do_return(args, phase)
                 return _TERMINAL
@@ -345,8 +376,8 @@ class _Engine:
                     return _CONTINUE
             elif d in ("root", "alias"):
                 self.root = args[0] if args else self.root
-            elif d in ("add_header", "more_set_headers"):
-                self._record_header(args)
+            elif in_if and d in ("add_header", "more_set_headers"):
+                self._if_headers.append((d, args))
             elif d == "proxy_set_header":
                 pass  # not visible to the client; noted only in verbose modes
         return _CONTINUE
@@ -361,9 +392,10 @@ class _Engine:
         self.trace.add("if", f"if ({desc}) -> {result}")
         if result != Cond.TRUE:
             return _CONTINUE
+        self.trace.rules_hit.add(id(args))
         if match is not None:
             self.vars.set_captures(match)
-        return self._rewrite_phase(node.get("block", []), phase)
+        return self._rewrite_phase(node.get("block", []), phase, in_if=True)
 
     def _do_rewrite(self, args: list[str], phase: str) -> str:
         if len(args) < 2:
@@ -377,6 +409,7 @@ class _Engine:
         m = regex.search(before)
         if not m:
             return _CONTINUE
+        self.trace.rules_hit.add(id(args))
         self.vars.set_captures(m)
 
         # A replacement ending in `?` suppresses nginx's automatic appending of
@@ -909,9 +942,43 @@ class _Engine:
             status=status, location_header=target,
         )
 
-    def _record_header(self, args: list[str]) -> None:
-        if len(args) >= 2:
-            self.trace.headers_added[args[0]] = self.vars.expand(args[1])
+    def finish_headers(self) -> None:
+        """Work out the response headers from the scopes that ended up in force.
+
+        `add_header` is inherited only by a scope that has none of its own: one
+        `add_header` in a location discards every header set at server or http
+        level, security headers included. Measured on 1.24.0. The headers-more
+        module's `more_set_headers` accumulates instead.
+        """
+        server = self.trace.server_block
+        if server is None:
+            return
+        match = self.trace.location
+        chain = []
+        if self.trace.locations_visited:
+            match = self.trace.locations_visited[-1]
+        if match is not None and match.location is not None:
+            chain = match.chain or [match.location]
+        scopes = [self.config.http_directives, server.directives]
+        scopes += [loc.directives for loc in chain]
+        added: list = []
+        more: list = []
+        for scope in scopes:
+            here = [n["args"] for n in scope if n["directive"] == "add_header"]
+            added = here or added
+            more += [n["args"] for n in scope if n["directive"] == "more_set_headers"]
+        in_if = [a for d, a in self._if_headers if d == "add_header"]
+        added = in_if or added
+        more += [a for d, a in self._if_headers if d == "more_set_headers"]
+        with self.vars.isolated():
+            for args in added + more:
+                if len(args) >= 2:
+                    value = self.vars.expand(args[1])
+                    self.trace.headers_added[args[0]] = value
+                    self.trace.header_list.append(
+                        (args[0], " ".join([value, *args[2:]])))
+                elif args:
+                    self.trace.header_list.append((args[0], ""))
 
     # ---- helpers -----------------------------------------------------------
 

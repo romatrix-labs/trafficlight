@@ -125,7 +125,15 @@ class Trace:
     locations_visited: list = field(default_factory=list)
     outcome: Optional[Outcome] = None
     headers_added: dict[str, str] = field(default_factory=dict)
+    #: the same with repeats and flags kept: ((name, "value always"), ...)
+    header_list: list = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: $variable -> why its value was not determined, for each one that took
+    #: part in routing this request
+    unresolved: dict[str, str] = field(default_factory=dict)
+    #: `if` and `rewrite` directives that matched (by id of their args) and
+    #: `map` entries used; tells a caller which rules a request exercised
+    rules_hit: set = field(default_factory=set)
 
     def add(self, phase: str, detail: str, uri_before=None, uri_after=None) -> None:
         self.steps.append(Step(phase, detail, uri_before, uri_after))
@@ -165,4 +173,5 @@ class Trace:
             "headers_added": self.headers_added,
             "outcome": self.outcome.as_dict() if self.outcome else None,
             "warnings": self.warnings,
+            "unresolved_variables": self.unresolved,
         }

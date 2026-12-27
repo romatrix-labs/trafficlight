@@ -36,6 +36,7 @@ from ..audit.sampler import synthesize
 from ..audit.shadow import _ideal_paths, _leak_path
 from ..config.model import Config, LocationKind, Location, Server
 from .behaviour import _server_key, location_id
+from .rules import changed_rules, rule_paths, rules
 
 # Paths every config should agree about regardless of what it declares.
 _GENERIC = ("/", "/index.html", "/health", "/favicon.ico", "/a/b/c")
@@ -154,6 +155,11 @@ def build_corpus(configs, limit: int = 4000) -> list:
     # divergence further down was never tried: a 20,000-location config with
     # one edited block reported "no divergences" and exited 0.
     if len(configs) == 2:
+        for path in rule_paths([r for side in changed_rules(*configs) for r in side]):
+            for port in ports:
+                for host in hosts or ["localhost"]:
+                    if not add(path, host, port):
+                        return out
         changed = _changed_targets(*configs)
         if changed:
             c_hosts, c_paths = changed
@@ -222,7 +228,8 @@ def _changed_targets(before: Config, after: Config):
         for lid in set(locs_b) | set(locs_a):
             lb, la = locs_b.get(lid), locs_a.get(lid)
             if whole or lb is None or la is None or lb[1] != la[1]:
-                for loc in {id(x[0]): x[0] for x in (lb, la) if x}.values():
+                for loc in _with_children(
+                        {id(x[0]): x[0] for x in (lb, la) if x}.values()):
                     paths.extend(_ideal_paths(loc))
                     paths.extend(_boundary_paths(loc))
                     paths.extend(_regime_paths(loc))
@@ -248,7 +255,7 @@ def _union_paths(configs) -> list:
             # computed once per server: rescanning every location for regexes
             # inside the loop made this quadratic (20,000 locations: 90 s)
             regexes = [o for o in server.locations if o.kind.is_regex and o.regex is not None]
-            for loc in server.locations:
+            for loc in _with_children(server.locations):
                 paths.extend(_ideal_paths(loc))
                 paths.extend(_boundary_paths(loc))
                 paths.extend(_regime_paths(loc))
@@ -258,6 +265,7 @@ def _union_paths(configs) -> list:
                         leak = _leak_path(loc.pattern, other)
                         if leak:
                             paths.append(leak)
+        paths.extend(rule_paths(rules(config)))
     seen: set = set()
     unique = []
     for p in paths:
@@ -265,6 +273,15 @@ def _union_paths(configs) -> list:
             seen.add(p)
             unique.append(p)
     return unique
+
+
+def _with_children(locations) -> list:
+    """Locations and everything nested in them; a nested block is a route too."""
+    out: list = []
+    for loc in locations:
+        out.append(loc)
+        out.extend(_with_children(loc.children))
+    return out
 
 
 def _boundary_paths(loc: Location) -> list:

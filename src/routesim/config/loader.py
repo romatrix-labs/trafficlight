@@ -18,6 +18,7 @@ import crossplane
 from .pcre import PcreError, PcreSyntaxError
 from .model import (
     Config,
+    GeoBlock,
     Listen,
     Location,
     LocationKind,
@@ -36,10 +37,57 @@ class ConfigError(Exception):
     """Raised when crossplane cannot parse the config at all."""
 
 
-def load_file(path: str) -> Config:
+class MissingIncludeError(ConfigError):
+    """The config is otherwise fine, but files it includes are not here."""
+
+    def __init__(self, names: list[str]):
+        self.names = list(dict.fromkeys(names))
+        super().__init__(
+            "included file not found: " + ", ".join(self.names)
+            + " (its directives could change routing, so it is not skipped by default)")
+
+
+#: Files nginx or its Debian package ships. They set MIME types and pass
+#: request metadata upstream; none can hold a location, rewrite or return in
+#: its stock form, so a repository that leaves them out can still be simulated.
+STOCK_INCLUDES = frozenset({
+    "mime.types", "fastcgi_params", "fastcgi.conf", "uwsgi_params",
+    "scgi_params", "proxy_params",
+})
+
+_MISSING_RE = re.compile(r"^\[Errno 2\] .*?: (?P<q>['\"])(?P<path>.*)(?P=q)$")
+
+
+def _split_missing(errors: list[dict]) -> tuple:
+    """(paths of missing includes, every other error)."""
+    missing, other = [], []
+    for e in errors:
+        m = _MISSING_RE.match(str(e.get("error", "")))
+        if m:
+            missing.append(m.group("path"))
+        else:
+            other.append(e)
+    return missing, other
+
+
+def load_file(path: str, allow_missing_includes: bool = False) -> Config:
+    """Load a config. A missing stock include (`mime.types`) is recorded in
+    `Config.missing_includes`; any other raises MissingIncludeError unless
+    `allow_missing_includes` is set, in which case it is recorded too."""
     payload = crossplane.parse(path, combine=True, comments=False)
+    missing: list[str] = []
     if payload.get("status") != "ok":
-        errors = payload.get("errors", [])
+        missing, errors = _split_missing(payload.get("errors", []))
+        if not errors and missing and os.path.exists(path):
+            unknown = [m for m in missing if os.path.basename(m) not in STOCK_INCLUDES]
+            if unknown and not allow_missing_includes:
+                raise MissingIncludeError(unknown)
+        else:
+            errors = payload.get("errors", [])
+            missing = []
+    else:
+        errors = []
+    if errors or (payload.get("status") != "ok" and not missing):
         msg = "; ".join(f"{e.get('file')}:{e.get('line')} {e.get('error')}" for e in errors)
         raise ConfigError(msg or "crossplane failed to parse config")
     # With combine=True the first config entry holds the fully-included tree.
@@ -53,6 +101,12 @@ def load_file(path: str) -> Config:
     _validate(parsed, refusals)
     cfg = _build(parsed)
     cfg.refusals[:0] = refusals
+    # As written where possible: an absolute form would make the same include
+    # look different in two copies of a config.
+    here = os.path.dirname(path)
+    cfg.missing_includes = [
+        os.path.relpath(m, here) if here and m.startswith(here + os.sep) else m
+        for m in missing]
     return cfg
 
 
@@ -154,6 +208,7 @@ def load_string(text: str) -> Config:
 
 def _build(parsed: list[dict]) -> Config:
     cfg = Config()
+    cfg.other_blocks = [n for n in parsed if n["directive"] in ("stream", "mail")]
     # Walk to the http {} block; also tolerate directives placed at top level
     # (some harvested configs are fragments without the http wrapper).
     http_block = _find_http(parsed)
@@ -168,6 +223,8 @@ def _build(parsed: list[dict]) -> Config:
             cfg.upstreams[up.name] = up
         elif directive == "map":
             cfg.maps.append(_build_map(node))
+        elif directive == "geo":
+            cfg.geos.append(_build_geo(node))
         else:
             cfg.http_directives.append(node)
     return cfg
@@ -302,6 +359,29 @@ def _parse_upstream_server(args: list[str]) -> UpstreamServer:
         elif token == "backup":
             us.backup = True
     return us
+
+
+def _build_geo(node: dict) -> GeoBlock:
+    args = node.get("args", [])
+    geo = GeoBlock(variable=args[-1] if args else "")
+    whole_internet = None
+    for child in node.get("block", []):
+        key = child["directive"]
+        if key in ("ranges", "proxy", "proxy_recursive", "delete"):
+            continue
+        value = (child.get("args") or [""])[0]
+        geo.values.append(value)
+        geo.entries.append((key, value))
+        if key == "default":
+            geo.default = value
+        elif key == "0.0.0.0/0":
+            whole_internet = value
+    # Measured on 1.24.0: 0.0.0.0/0 and `default` are the same slot, and the
+    # one written as a network wins.
+    if whole_internet is not None:
+        geo.default = whole_internet
+    geo.values = sorted({geo.default, *geo.values})
+    return geo
 
 
 def _build_map(node: dict) -> MapBlock:

@@ -74,7 +74,14 @@ Two things it will not do:
   match edges no request reached are listed rather than folded into the pass.
 - **It will not guess.** `auth_request`, `mirror`, `sub_filter`, `*_by_lua_*` —
   directives whose effect cannot be statically evaluated are reported under
-  **Not verified**, on both sides. Removing one is D12 and Critical, because
+  **Not verified**, on both sides. So is any variable the engine cannot
+  determine (a `geo` lookup, a GeoIP module variable) when it decides where a
+  request goes, any edited `if`, `rewrite` or `map` entry that no generated
+  request satisfied, such as a condition on `User-Agent`, and any edited
+  directive this tool does not evaluate, such as `proxy_cache`. Only logging
+  directives are ignored. **Not verified alone does not fail the gate** unless
+  you pass `--strict`, which also exits 1 when an edit could not be verified.
+  Removing an unevaluated directive is D12 and Critical, because
   the size of that change is unknown and scoring it as equivalent would be
   wrong in the only way that matters.
 
@@ -82,7 +89,11 @@ It also accepts the config you actually have: most nginx configuration is an
 `include` fragment, and one parsed standalone is a grammar error. Fragments are
 wrapped in the shallowest context that parses, and the report names what it
 invented — a verdict derived from a synthesised `server` block describes the
-wrapped configuration, not the file as deployed.
+wrapped configuration, not the file as deployed. Relative includes resolve
+against the directory holding `nginx.conf`, or the fragment's own. A missing
+stock file (`mime.types`, `fastcgi_params` and similar) is named in the report
+and skipped; any other missing include stops the run unless you pass
+`--allow-missing-includes`.
 
 `trafficlight` and `routesim` are the same code: `trafficlight diff` is
 `routesim equiv`, and both dispatch into one engine. Two front doors, one model
@@ -152,7 +163,7 @@ pip install git+https://github.com/romatrix-labs/trafficlight
 |---|---|
 | `routesim explain -c CONF -r "GET /path -H Host:x"` | Trace one request: server → location → transform chain → outcome. `--json` for machine output. |
 | `routesim audit -c CONF` | Find shadowed / unreachable routes. Exits non-zero on findings — CI-friendly. |
-| `trafficlight diff OLD.conf NEW.conf` | Behavioural diff of two configs, classified D1–D12. `--gate` sets the blocking severity; `--json` emits a report with a witness request per finding. Also `routesim equiv`. |
+| `trafficlight diff OLD.conf NEW.conf` | Behavioural diff of two configs, classified D1–D12. `--gate` sets the blocking severity; `--strict` also fails on edits it could not verify; `--json` emits a report with a witness request per finding. Also `routesim equiv`. |
 | `routesim parse -c CONF` | Dump the normalized config model as JSON. |
 
 ## Not modelled
@@ -163,7 +174,8 @@ directory indexes can be resolved against a declared set of directories
 (`routesim.engine.fs.VirtualFS`); `alias`, `autoindex` and roots built from
 variables are still declined. `-f`/`-d` `if` tests are marked *unknown* and
 their branch skipped. Also not modelled: `sub_filter`, per-address `listen`
-binding, and access rules that depend on the client address.
+binding, and access rules that depend on the client address. `geo` is evaluated
+for one client only, the one outside every listed range.
 
 `trafficlight diff` declares these rather than guessing at them: anything it
 could not evaluate appears under **Not verified** in the report, and is never

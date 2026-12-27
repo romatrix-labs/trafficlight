@@ -18,7 +18,8 @@ does not exist.
 
 from __future__ import annotations
 
-from typing import Optional
+import os
+import tempfile
 
 #: Shallowest first: a file that parses unwrapped must never be wrapped, or the
 #: synthetic `server_name` would silently override a real one.
@@ -63,22 +64,77 @@ def wrap_fragment(text: str) -> tuple:
     return None, None
 
 
-def load_possible_fragment(path: str) -> tuple:
+def load_possible_fragment(path: str, allow_missing_includes: bool = False) -> tuple:
     """Load `path`, wrapping it if it is a fragment.
 
     Returns (Config, context). `context` is "none" for a complete config and
     names the synthesised scope otherwise. Raises ConfigError when nothing
     parses, carrying the *unwrapped* error, because that is the one that names
-    the line the user has to look at.
+    the line the user has to look at -- except when the only problem is an
+    include that is not here, which is reported as exactly that.
     """
-    from . import ConfigError, load_file, load_string
+    from . import ConfigError, MissingIncludeError, load_file
 
     try:
-        return load_file(path), "none"
+        return load_file(path, allow_missing_includes), "none"
+    except MissingIncludeError:
+        raise
     except ConfigError as unwrapped:
         with open(path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
-        wrapped, context = wrap_fragment(text)
-        if wrapped is None or context == "none":
-            raise unwrapped
-        return load_string(wrapped), context
+        with tempfile.TemporaryDirectory(prefix="trafficlight-") as stage:
+            _stage_includes(path, stage)
+            wrapped = os.path.join(stage, _WRAPPED_NAME)
+            for name, template in _WRAPPERS[1:]:
+                with open(wrapped, "w", encoding="utf-8") as handle:
+                    handle.write(template.format(body=text))
+                try:
+                    config = load_file(wrapped, allow_missing_includes)
+                except MissingIncludeError as exc:
+                    raise MissingIncludeError(
+                        [_unstage(n, stage) for n in exc.names]) from None
+                except Exception:       # noqa: BLE001 - try the next context
+                    continue
+                if config.servers:
+                    config.missing_includes = [
+                        _unstage(n, stage) for n in config.missing_includes]
+                    return config, name
+        raise unwrapped
+
+
+_WRAPPED_NAME = "__trafficlight_wrapped__.conf"
+
+
+def _stage_includes(path: str, stage: str) -> None:
+    """Make relative includes of a fragment resolvable from `stage`.
+
+    nginx resolves them against the directory of nginx.conf, not of the
+    fragment: `conf.d/site.conf` saying `include fastcgi_params;` means the
+    file one level up. So the parent directory wins when it holds nginx.conf,
+    and the fragment's own directory does otherwise. Links are used so nothing
+    is written next to the user's files.
+    """
+    own = os.path.dirname(os.path.abspath(path))
+    parent = os.path.dirname(own)
+    order = [own, parent]
+    if os.path.isfile(os.path.join(parent, "nginx.conf")):
+        order.reverse()
+    for directory in order:
+        try:
+            entries = os.listdir(directory)
+        except OSError:
+            continue
+        for entry in entries:
+            link = os.path.join(stage, entry)
+            if os.path.lexists(link):
+                continue
+            try:
+                os.symlink(os.path.join(directory, entry), link)
+            except OSError:
+                # No symlinks here (Windows without the privilege): includes
+                # stay unresolved and are reported as missing by name.
+                return
+
+
+def _unstage(name: str, stage: str) -> str:
+    return os.path.relpath(name, stage) if name.startswith(stage + os.sep) else name

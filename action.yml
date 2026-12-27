@@ -29,6 +29,16 @@ inputs:
     description: Cap the generated request corpus at this many requests.
     required: false
     default: "4000"
+  strict:
+    description: '"true" to also fail the check when an edit could not be verified.'
+    required: false
+    default: "false"
+  allow-missing-includes:
+    description: >-
+      "true" to compare even when an included file is not in the repository.
+      Each one is named in the report.
+    required: false
+    default: "false"
   report:
     description: Where to write the JSON report. Empty to skip.
     required: false
@@ -41,6 +51,11 @@ outputs:
   findings:
     description: Number of classified divergences.
     value: ${{ steps.diff.outputs.findings }}
+  unverified:
+    description: >-
+      Number of edits that could not be verified. They fail the check only
+      with `strict`.
+    value: ${{ steps.diff.outputs.unverified }}
   coverage:
     description: Percentage of match edges the corpus reached.
     value: ${{ steps.diff.outputs.coverage }}
@@ -85,9 +100,15 @@ runs:
           echo "::error::no 'before' input and no pull-request base to diff against"
           exit 2
         fi
-        tmp="$(mktemp --suffix=.conf)"
-        git show "$base:$INPUT_AFTER" > "$tmp"
-        echo "path=$tmp" >> "$GITHUB_OUTPUT"
+        # The whole tree, not just this one file: a config that includes others
+        # by relative path has to find the versions it was merged with.
+        tree="$(mktemp -d)/base"
+        git worktree add --quiet --detach "$tree" "$base"
+        if [ ! -f "$tree/$INPUT_AFTER" ]; then
+          echo "::error::$INPUT_AFTER does not exist in the base commit; set 'before'"
+          exit 2
+        fi
+        echo "path=$tree/$INPUT_AFTER" >> "$GITHUB_OUTPUT"
 
     - name: Behavioural diff
       id: diff
@@ -97,12 +118,20 @@ runs:
         INPUT_REPORT: ${{ inputs.report }}
         INPUT_GATE: ${{ inputs.gate }}
         INPUT_LIMIT: ${{ inputs.limit }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_ALLOW_MISSING: ${{ inputs.allow-missing-includes }}
         BASELINE_PATH: ${{ steps.baseline.outputs.path }}
       run: |
         set -uo pipefail
         report="$INPUT_REPORT"
         args=(diff "$BASELINE_PATH" "$INPUT_AFTER"
               --gate "$INPUT_GATE" --limit "$INPUT_LIMIT")
+        if [ "$INPUT_STRICT" = "true" ]; then
+          args+=(--strict)
+        fi
+        if [ "$INPUT_ALLOW_MISSING" = "true" ]; then
+          args+=(--allow-missing-includes)
+        fi
 
         # Human output goes to the log; the JSON report is the artifact. Running
         # twice is cheap -- the evaluator is CPU-only and deterministic, so the
@@ -110,7 +139,8 @@ runs:
         trafficlight "${args[@]}" | tee /dev/stderr
         status=${PIPESTATUS[0]}
 
-        if [ -n "$report" ]; then
+        # Exit 2 means a config could not be read, so there is no report.
+        if [ -n "$report" ] && [ "$status" -ne 2 ]; then
           trafficlight "${args[@]}" --json > "$report"
           # jq, not an inline Python heredoc: this runs inside a YAML block
           # scalar, where a heredoc terminator cannot be indented and an
@@ -118,6 +148,7 @@ runs:
           {
             echo "verdict=$(jq -r .verdict "$report")"
             echo "findings=$(jq -r '.findings | length' "$report")"
+            echo "unverified=$(jq -r '.unverified_edits' "$report")"
             echo "coverage=$(jq -r .coverage.percent "$report")"
           } >> "$GITHUB_OUTPUT"
         fi

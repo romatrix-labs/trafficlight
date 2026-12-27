@@ -22,7 +22,7 @@ import os
 import sys
 
 from .audit import audit_config
-from .config import ConfigError, load_file, load_possible_fragment
+from .config import ConfigError, MissingIncludeError, load_file, load_possible_fragment
 from .engine import evaluate, parse_request
 from .engine.request import RequestSpecError
 from .equiv import GATE_LEVELS, compare_configs, render_json, render_text
@@ -79,6 +79,11 @@ def register(sub) -> None:
                               "(default: 4000)")
     p_equiv.add_argument("--verbose", action="store_true",
                          help="every witness and every uncovered edge")
+    p_equiv.add_argument("--strict", action="store_true",
+                         help="also exit 1 when an edit could not be verified")
+    p_equiv.add_argument("--allow-missing-includes", action="store_true",
+                         help="compare even when an included file is not here; "
+                              "each one is named in the report")
 
     p_parse = sub.add_parser("parse", help="dump the normalized config model")
     p_parse.add_argument("-c", "--config", required=True)
@@ -99,7 +104,11 @@ def load_config_or_exit(path: str):
         print(_red(f"{path} is a directory; pass the nginx.conf inside it"), file=sys.stderr)
         return None
     try:
-        return load_file(path)
+        config = load_file(path)
+        for name in dict.fromkeys(config.missing_includes):
+            print(_yellow(f"note: include {name} not found; continuing without it"),
+                  file=sys.stderr)
+        return config
     except ConfigError as exc:
         print(_red(f"config error: {exc}"), file=sys.stderr)
         return None
@@ -122,14 +131,19 @@ def refused(config, path: str) -> bool:
     return True
 
 
-def _load_fragment_or_exit(path: str):
+def _load_fragment_or_exit(path: str, allow_missing_includes: bool = False):
     """Load a config or a fragment. Returns (config, context); (None, None) on
     failure, after printing the error."""
     if not os.path.exists(path):
         print(_red(f"no such file: {path}"), file=sys.stderr)
         return None, None
     try:
-        return load_possible_fragment(path)
+        return load_possible_fragment(path, allow_missing_includes)
+    except MissingIncludeError as exc:
+        print(_red(f"config error: {path}: {exc}"), file=sys.stderr)
+        print("  Put the file next to the config, or pass --allow-missing-includes "
+              "to compare without it.", file=sys.stderr)
+        return None, None
     except ConfigError as exc:
         print(_red(f"config error: {exc}"), file=sys.stderr)
         return None, None
@@ -265,7 +279,8 @@ def _cmd_equiv(args) -> int:
     # Most nginx configuration people have is an `include` fragment rather than
     # a standalone file. Refusing those would reject the majority of real input
     # on the first try; wrapping them is disclosed in the report instead.
-    loaded = [_load_fragment_or_exit(path) for path in (args.before, args.after)]
+    allow = getattr(args, "allow_missing_includes", False)
+    loaded = [_load_fragment_or_exit(path, allow) for path in (args.before, args.after)]
     if any(config is None for config, _ in loaded):
         return 2
     if any([refused(c, p) for (c, _), p in zip(loaded, (args.before, args.after))]):
@@ -278,9 +293,10 @@ def _cmd_equiv(args) -> int:
                               if ctx and ctx != "none"}
     render = render_json if args.json else render_text
     kwargs = {} if args.json else {"verbose": args.verbose}
-    render(comparison, args.before, args.after, gate=args.gate,
+    strict = getattr(args, "strict", False)
+    render(comparison, args.before, args.after, gate=args.gate, strict=strict,
            stream=sys.stdout, **kwargs)
-    return comparison.exit_code(args.gate)
+    return comparison.exit_code(args.gate, strict)
 
 
 def _cmd_parse(config) -> int:
@@ -360,9 +376,11 @@ def _render_trace(trace) -> None:
 
     print(_bold("OUTCOME"))
     _render_outcome(r.outcome)
-    if r.warnings:
+    if r.warnings or r.unresolved:
         print()
         print(_bold("WARNINGS"))
+        for name, why in sorted(r.unresolved.items()):
+            print(f"  {_yellow('!')} {name}: {why}")
         for w in r.warnings:
             print(f"  {_yellow('!')} {w}")
 

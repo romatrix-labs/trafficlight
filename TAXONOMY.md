@@ -14,7 +14,7 @@ through.
 | Class | Name | Severity | What it means |
 |---|---|---|---|
 | D1 | Location match changed | Critical | A different `location` block handles the request, and it is not present on both sides |
-| D2 | Upstream target changed | Critical | Same terminal action, different backend |
+| D2 | Upstream target changed | Critical | Same terminal action, different backend: another name, another scheme, or other servers behind the same `upstream` name |
 | D3 | Upstream URI path changed | Critical | Same backend, different path forwarded to it |
 | D4 | Rewrite chain changed | High | The URI is transformed differently on the way |
 | D5 | Terminal action changed | Critical | proxy ↔ return ↔ redirect ↔ static, or a changed status/body/target |
@@ -22,9 +22,19 @@ through.
 | D7 | Newly unreachable location | Medium | A block that used to serve traffic now never does |
 | D8 | Newly reachable location | Medium | A block that never served traffic now does |
 | D9 | Header mutation changed | Medium | `add_header` / `proxy_set_header` and friends differ |
-| D10 | Timeout / buffer / limit changed | Low | Not routing, but a client notices |
+| D10 | Timeout / buffer / limit changed | Low | Not routing, but a client notices. Load-balancing method and weights are here too |
 | D11 | TLS or SNI binding changed | High | The listener, certificate, or which server block answers |
 | D12 | Behaviour-bearing directive dropped | Critical | Something the engine cannot evaluate was removed |
+
+### When D1 and D6 drop to Low
+
+Splitting `/api/upload` out of `/api/` to raise its body limit moves that path
+to a new location by design. If the request still gets the same terminal action,
+upstream, URI, status and rewrites, and every directive this tool does not
+compare is the same on both sides, the finding is reported as *same handling*
+with severity **Low**. Anything that did change, such as the limit or a
+header, is still its own finding (D9, D10, D11). A region that could not be
+verified never qualifies.
 
 ## The four classes worth explaining
 

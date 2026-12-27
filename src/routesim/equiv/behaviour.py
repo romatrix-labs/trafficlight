@@ -93,6 +93,19 @@ _UNMODELLED_DIRECTIVES = {
     "auth_basic_user_file": "HTTP basic authentication",
 }
 
+#: Directives whose effect a Behaviour already carries in a field of its own:
+#: the engine evaluated them into the outcome, or a facet compares them. What is
+#: left over in a scope is what a change of location could still alter unseen.
+_COMPARED_ELSEWHERE = frozenset({
+    "rewrite", "return", "if", "break",
+    "proxy_pass", "grpc_pass", "fastcgi_pass", "uwsgi_pass", "scgi_pass",
+    "add_header", "more_set_headers", "expires",
+    "server_name", "listen",
+    # logging: no effect on the response
+    "access_log", "error_log", "log_not_found", "log_subrequest", "rewrite_log",
+    *_UPSTREAM_HEADER_DIRECTIVES, *_TUNING_DIRECTIVES, *_TLS_DIRECTIVES,
+})
+
 #: Directives that only matter while their controlling directive is enabled.
 #: A `auth_basic_user_file` inherited from the server means nothing under a
 #: location that has switched `auth_basic off`.
@@ -139,6 +152,17 @@ class Behaviour:
     tls: tuple = ()                    # ((key, value), ...) sorted
     unmodelled: tuple = ()             # ((directive, description), ...) sorted
     warnings: tuple = ()               # engine-reported simulation gaps
+    #: Every directive in force that no other field reflects (`root`, `internal`,
+    #: `proxy_cache`, `try_files` ...), so "a different block, but nothing about
+    #: the request changed" can be told from "nothing we looked at changed".
+    residual: tuple = ()
+    #: How the upstream is reached: scheme, then the servers behind its name.
+    #: Comparing only the name calls a pool that moved to other machines equal.
+    upstream_detail: tuple = ()
+    balancing: tuple = ()              # method and weights: who gets how much
+    try_code: int = 0                  # `try_files ... =404`
+    #: What answers when `try_files` finds no file; a Behaviour, or None
+    fallback: Optional["Behaviour"] = None
     #: Every location the request entered, not only the one that decided it. A
     #: `rewrite ... last` hands the request to a second location; both took
     #: part in routing it, and coverage that counted only the last would report
@@ -213,6 +237,8 @@ def from_trace(trace: Trace, config: Config) -> Behaviour:
     server = trace.server_block
     location = trace.location.location if trace.location else None
 
+    chain = _chain(trace, location)
+
     out = trace.outcome
     kind = out.kind if out else "none"
     status = int(getattr(out, "status", 0) or 0)
@@ -229,17 +255,114 @@ def from_trace(trace: Trace, config: Config) -> Behaviour:
         body=getattr(out, "body", None),
         redirect_target=getattr(out, "location_header", None),
         rewrite_chain=_rewrite_chain(trace),
-        headers_client=tuple(sorted(trace.headers_added.items())),
-        headers_upstream=_directives(server, location, _UPSTREAM_HEADER_DIRECTIVES,
-                                     sort=False),
-        tuning=_directives(server, location, _TUNING_DIRECTIVES, sort=True,
+        headers_client=_client_headers(trace, server, chain, config),
+        headers_upstream=_upstream_headers(server, chain, config),
+        tuning=_directives(server, chain, _TUNING_DIRECTIVES, sort=True,
                            http=config.http_directives),
-        tls=_tls_facet(server),
-        unmodelled=_unmodelled(server, location),
+        tls=_tls_facet(server, config),
+        # An undetermined variable is the same kind of gap as a directive the
+        # engine does not evaluate, and removing one the same kind of change.
+        unmodelled=tuple(sorted({**dict(_unmodelled(server, chain,
+                                                    config.http_directives)),
+                                 **trace.unresolved}.items())),
         warnings=tuple(trace.warnings),
+        residual=_residual(server, chain, config),
+        upstream_detail=_upstream_detail(out, config),
+        balancing=_balancing(out, config),
+        try_code=int(getattr(out, "fallback_code", 0) or 0),
         visited=tuple(location_id(m.location) for m in trace.locations_visited
                       if m.location is not None),
     )
+
+
+def _chain(trace: Trace, location: Optional[Location]) -> list:
+    """The winning location preceded by the locations it is nested in."""
+    if location is None:
+        return []
+    for match in (trace.location, *reversed(trace.locations_visited)):
+        if match is not None and match.location is location:
+            return list(match.chain or [location])
+    return [location]
+
+
+def _client_headers(trace: Trace, server, chain, config: Config) -> tuple:
+    """`add_header` results, plus `expires`, which writes Cache-Control and
+    Expires. Its innermost value wins, as nginx inherits it."""
+    found = list(trace.header_list)
+    expires = None
+    for scope in _scopes(server, chain, config.http_directives):
+        for d in scope:
+            if d.get("directive") == "expires":
+                expires = " ".join(str(a) for a in d.get("args", []))
+    if expires is not None:
+        found.append(("expires", expires))
+    return tuple(sorted(found))
+
+
+def _upstream_headers(server, chain, config: Config) -> tuple:
+    """Header directives towards the backend that are in force, source order.
+
+    Each of these is inherited only by a scope that has none of its own kind:
+    one `proxy_set_header` in a location discards the server's `Host`, which is
+    a change this comparison exists to show. Measured on 1.24.0.
+    """
+    out: list = []
+    for name in _UPSTREAM_HEADER_DIRECTIVES:
+        in_force: list = []
+        for scope in _scopes(server, chain, config.http_directives):
+            here = [(name, " ".join(str(a) for a in d.get("args", [])))
+                    for d in scope if d.get("directive") == name]
+            in_force = here or in_force
+        out += in_force
+    return tuple(out)
+
+
+def _pool(out, config: Config):
+    name = str(getattr(out, "upstream", "") or "")
+    return config.upstreams.get(name)
+
+
+def _upstream_detail(out, config: Config) -> tuple:
+    if out is None or out.kind != "proxy":
+        return ()
+    scheme = str(getattr(out, "target_url", "") or "").partition("://")[0]
+    pool = _pool(out, config)
+    servers = () if pool is None else tuple(sorted(
+        s.address + (" down" if s.down else "") + (" backup" if s.backup else "")
+        for s in pool.servers))
+    return (scheme, servers)
+
+
+def _balancing(out, config: Config) -> tuple:
+    pool = _pool(out, config)
+    if pool is None:
+        return ()
+    return (("balancing", pool.method),
+            *sorted(("server", s.raw) for s in pool.servers))
+
+
+def _residual(server, chain, config: Config) -> tuple:
+    """Directives in force for the request that no other field reflects.
+
+    An inner scope replaces an outer one per directive name. `error_page` is
+    kept although the engine applies it: the outcome shows only the codes nginx
+    itself produced, and an upstream error would take a path no probe sees.
+    """
+    in_force: dict = {}
+    for scope in _scopes(server, chain, config.http_directives):
+        here: dict = {}
+        for d in scope:
+            name = d.get("directive")
+            if name in _COMPARED_ELSEWHERE:
+                continue
+            here.setdefault(name, []).append(_freeze(d))
+        in_force.update(here)
+    return tuple(sorted((name, tuple(nodes)) for name, nodes in in_force.items()))
+
+
+def _freeze(node: dict) -> tuple:
+    return (node.get("directive"), tuple(str(a) for a in node.get("args", [])),
+            tuple(_freeze(c) for c in node.get("block", []) or []))
 
 
 def location_id(location: Optional[Location]) -> str:
@@ -290,7 +413,7 @@ def _rewrite_chain(trace: Trace) -> tuple:
     return tuple(chain)
 
 
-def _scopes(server: Optional[Server], location: Optional[Location],
+def _scopes(server: Optional[Server], chain,
             http: Optional[list] = None) -> list:
     """Directive lists from outermost to innermost. Inner wins on conflict."""
     out = []
@@ -298,12 +421,14 @@ def _scopes(server: Optional[Server], location: Optional[Location],
         out.append(http)
     if server is not None:
         out.append(server.directives)
-    if location is not None:
+    if isinstance(chain, Location):
+        chain = [chain]
+    for location in chain or []:
         out.append(location.directives)
     return out
 
 
-def _directives(server, location, names: tuple, *, sort: bool,
+def _directives(server, chain, names: tuple, *, sort: bool,
                 http: Optional[list] = None) -> tuple:
     """Collect `names` across scopes as ((directive, joined-args), ...).
 
@@ -313,7 +438,7 @@ def _directives(server, location, names: tuple, *, sort: bool,
     except for the directives in `_REPEATABLE`, which accumulate.
     """
     collected: list = []
-    for scope in _scopes(server, location, http):
+    for scope in _scopes(server, chain, http):
         for d in scope:
             name = d.get("directive")
             if name not in names:
@@ -325,12 +450,14 @@ def _directives(server, location, names: tuple, *, sort: bool,
     return tuple(sorted(collected)) if sort else tuple(collected)
 
 
-def _tls_facet(server: Optional[Server]) -> tuple:
+def _tls_facet(server: Optional[Server], config: Config) -> tuple:
     """TLS/SNI binding: whether the listener terminates TLS, and with what."""
     if server is None:
         return ()
     facet = {("listen.ssl", "yes" if any(l.ssl for l in server.listens) else "no")}
-    for d in server.directives:
+    own = {d.get("directive") for d in server.directives}
+    inherited = [d for d in config.http_directives if d.get("directive") not in own]
+    for d in inherited + server.directives:
         if d.get("directive") in _TLS_DIRECTIVES:
             facet.add((d["directive"], " ".join(str(a) for a in d.get("args", []))))
     return tuple(sorted(facet))
@@ -348,7 +475,7 @@ def unmodelled_directives(server: Optional[Server],
     return _unmodelled(server, location)
 
 
-def _unmodelled(server: Optional[Server], location: Optional[Location]) -> tuple:
+def _unmodelled(server: Optional[Server], chain, http: Optional[list] = None) -> tuple:
     """Directives in the winning path whose effect the engine does not evaluate.
 
     Reported rather than guessed: §14 of the specification. "3 locations could
@@ -356,7 +483,7 @@ def _unmodelled(server: Optional[Server], location: Optional[Location]) -> tuple
     """
     found = {}
     switchable: dict = {}
-    for scope in _scopes(server, location):
+    for scope in _scopes(server, chain, http):
         for d in scope:
             name = d.get("directive")
             if name in _UNMODELLED_DIRECTIVES:

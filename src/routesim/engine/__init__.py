@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Romatrix Labs
-from .evaluate import evaluate
+from .evaluate import evaluate, evaluate_fallback
 from .location import LocationMatch, MatchRule, match_location
 from .request import Request, parse_request
 from .server_select import ServerMatch, select_server
@@ -16,6 +16,7 @@ from .trace import (
 
 __all__ = [
     "evaluate",
+    "evaluate_fallback",
     "Request",
     "parse_request",
     "match_location",
