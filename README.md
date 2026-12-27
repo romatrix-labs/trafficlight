@@ -193,6 +193,7 @@ post-migration equivalence audit are not part of this distribution.
 
 ```
 trafficlight audit --ingress k8s/                     # a folder: every *.yaml / *.yml in it
+trafficlight audit --ingress values.yaml              # Helm values, as written
 trafficlight audit --ingress k8s/*.yaml --json --gate critical
 kubectl get ingress -A -o yaml | trafficlight audit --ingress -   # a live cluster
 helm template ./chart | trafficlight audit --ingress -            # a Helm chart
@@ -211,3 +212,9 @@ listed and the exit code is 2, and Helm templates are listed as skipped until
 you render them and pipe them in. Exit 1 means a finding at or above `--gate`
 (default: high). This is a static check: it tells you what needs a decision,
 `trafficlight diff` proves the result.
+
+Annotations in Helm values files are read as they are written: chart defaults
+and other values files are not merged in, and a block is reported even if its
+Ingress is switched off. `helm template` or a live cluster gives the exact
+result. Settings in the controller's own ConfigMap are not audited, so check
+those by hand.

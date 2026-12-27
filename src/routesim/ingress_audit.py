@@ -2,7 +2,8 @@
 # Copyright (c) 2026 Romatrix Labs
 """`trafficlight audit --ingress` — migration-risk audit of ingress-nginx manifests.
 
-Reads Kubernetes Ingress YAML and reports every ``nginx.ingress.kubernetes.io/*``
+Reads Kubernetes Ingress YAML, and annotation blocks kept in Helm values files
+or other YAML, and reports every ``nginx.ingress.kubernetes.io/*``
 annotation whose behaviour does not carry over to the Gateway API on its own.
 
 This is a static catalogue check, not a simulation. It says *what needs a
@@ -23,15 +24,16 @@ from __future__ import annotations
 import glob as _glob
 import json
 import os
+import re
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 
 import yaml
 
 STDIN = "-"
-YAML_SUFFIXES = (".yaml", ".yml")
+YAML_SUFFIXES = (".yaml", ".yml", ".yaml.gotmpl", ".yml.gotmpl")
 MAX_LISTED = 10   # error / skipped lines shown in text output; JSON has all
 
 PREFIX = "nginx.ingress.kubernetes.io/"
@@ -211,21 +213,27 @@ class Finding:
     status: str
     severity: str
     note: str
+    # "ingress": an Ingress object. "values": an annotation block elsewhere in
+    # the YAML (Helm values, ...); `ingress` is then its place in the file.
+    source: str = "ingress"
 
 
 @dataclass
 class Report:
     files: list[str] = field(default_factory=list)
     ingresses: int = 0
+    values_blocks: int = 0   # annotation blocks outside Ingress objects
     read: int = 0          # inputs that were read and parsed
     findings: list[Finding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)   # Helm / Go templates
+    # Files that name ingress-nginx annotations in a form that is not read.
+    unread: list[str] = field(default_factory=list)
 
     @property
     def complete(self) -> bool:
         """True only when every input was read and audited."""
-        return not self.errors and not self.skipped
+        return not (self.errors or self.skipped or self.unread)
 
     def worst(self) -> str | None:
         if not self.findings:
@@ -233,8 +241,35 @@ class Report:
         return max((f.severity for f in self.findings), key=SEVERITY_ORDER.index)
 
 
-def _classify(key: str, value: str) -> Rule:
+# nginx answers a `rewrite` whose replacement starts like this with a 302.
+_REDIRECT_TARGET = re.compile(r"(?:https?://|\$scheme)")
+_KEEPS_PATH_TARGET = re.compile(r"(?:https?|\$scheme)://[^/$]+(?:/[^$]*)?/\$([1-9])")
+# A literal prefix, then one group that takes the rest of the path.
+_REST_OF_PATH = re.compile(r"\^?(?:/[\w.~-]+)*(?:/\(\.\*\)|(\(/\|\$\))\(\.\*\))\$?")
+
+
+def _redirect_rule(value: str, paths: list[str]) -> Rule:
+    """An absolute rewrite-target: a redirect, and never a path rewrite."""
+    if "$" not in value.replace("$scheme", "", 1):
+        return Rule("partial", "medium",
+                    "a 302 redirect to one fixed URL, not a path rewrite; use a "
+                    "RequestRedirect filter (ReplaceFullPath is Extended support)")
+    target = _KEEPS_PATH_TARGET.fullmatch(value)
+    shapes = [_REST_OF_PATH.fullmatch(p) for p in paths]
+    if target and shapes and all(
+            m and target[1] == ("2" if m[1] else "1") for m in shapes):
+        return Rule("partial", "medium",
+                    "a 302 redirect that keeps the rest of the path, not a path rewrite; use a "
+                    "RequestRedirect filter (a changed path prefix is Extended support)")
+    return Rule("partial", "high",
+                "a 302 redirect, not a path rewrite; RequestRedirect has no capture groups "
+                "($1, $2), so check that each path still redirects to the right URL")
+
+
+def _classify(key: str, value: str, paths: list[str]) -> Rule:
     rule = CATALOGUE.get(key, UNKNOWN)
+    if key == "rewrite-target" and _REDIRECT_TARGET.match(value):
+        return _redirect_rule(value, paths)
     # A rewrite with no capture group is plain prefix replacement, which
     # URLRewrite does cover.
     if key == "rewrite-target" and "$" not in value:
@@ -248,14 +283,84 @@ def _classify(key: str, value: str) -> Rule:
     return rule
 
 
-def _ingresses(docs: Iterable) -> Iterable[dict]:
-    for doc in docs:
-        if not isinstance(doc, dict):
+def _has_annotations(node: object) -> bool:
+    return isinstance(node, dict) and any(
+        isinstance(k, str) and k.startswith(PREFIX) for k in node)
+
+
+def _embedded(text: str) -> list | None:
+    """YAML kept inside a string, such as Argo CD's `helm.values: |`."""
+    if PREFIX not in text or "\n" not in text.strip():
+        return None
+    try:
+        return [d for d in yaml.safe_load_all(text) if isinstance(d, (dict, list))]
+    except yaml.YAMLError:
+        return None
+
+
+def _blocks(docs: list) -> Iterator[tuple[str, str, dict, object]]:
+    """Yield (source, place, annotations, owner) for every annotation block.
+
+    `owner` is what the block belongs to: the Ingress object, or the mapping
+    beside the block in a values file, which is where its paths are.
+    """
+    seen: set[int] = set()   # YAML aliases share nodes, and can form cycles
+    stack: list[tuple[object, str]] = [(d, "") for d in reversed(docs)]
+    while stack:
+        node, place = stack.pop()
+        if isinstance(node, str):
+            stack += [(d, place) for d in reversed(_embedded(node) or [])]
             continue
-        if doc.get("kind") == "List":
-            yield from _ingresses(doc.get("items") or [])
-        elif doc.get("kind") == "Ingress":
-            yield doc
+        if not isinstance(node, (dict, list)) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, list):
+            stack += [(v, f"{place}[{i}]") for i, v in reversed(list(enumerate(node)))]
+            continue
+        # `kind: Ingress` alone can also be an entry of an allow-list.
+        if node.get("kind") == "Ingress" and (
+                not place or isinstance(node.get("metadata"), dict)):
+            meta = node.get("metadata")
+            ann = meta.get("annotations") if isinstance(meta, dict) else None
+            yield "ingress", place, ann if isinstance(ann, dict) else {}, node
+            continue
+        if not place and _has_annotations(node):
+            yield "values", "(top level)", node, node
+        children = [(v, f"{place}.{k}" if place else str(k)) for k, v in node.items()]
+        for value, where in children:
+            if _has_annotations(value):
+                yield "values", where.removesuffix(".annotations"), value, node
+        stack += reversed(children)
+
+
+def _paths(owner: object) -> list[str]:
+    """Every request path under `owner`: `path: /x`, or `paths: [/x]`."""
+    found: list[str] = []
+    seen: set[int] = set()
+    stack = [owner]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, (dict, list)) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, list):
+            stack += node
+            continue
+        for key, value in node.items():
+            if key == "path" and isinstance(value, str):
+                found.append(value)
+            elif key == "paths" and isinstance(value, list):
+                found += [v for v in value if isinstance(v, str)]
+            if key != "annotations":
+                stack.append(value)
+    return found
+
+
+def _names_annotation(text: str) -> bool:
+    """True if a line that is not a comment names an ingress-nginx annotation,
+    also as `nginx\\.ingress...` (helm --set) or `...io~1` (JSON patch)."""
+    return any(re.search(r"nginx\\*\.ingress\\*\.kubernetes\\*\.io(?:/|~1)", line)
+               for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
 def expand_inputs(args: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -323,6 +428,42 @@ def _one_line(value: str, limit: int = 80) -> str:
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
+def _audit(annotations: dict, owner: object) -> Iterator[tuple[str, str, Rule]]:
+    """Yield (annotation, value, rule) for each one that needs a decision."""
+    ann = {str(k)[len(PREFIX):]: str(v) for k, v in annotations.items()
+           if str(k).startswith(PREFIX)}
+    paths = _paths(owner) if "rewrite-target" in ann else []
+    passthrough = ann.get("ssl-passthrough", "").strip().lower() == "true"
+    for short, value in ann.items():
+        rule = _classify(short, value, paths)
+        if passthrough and short == "backend-protocol":
+            # Verified against ingress-nginx v1.15.1: TLS connections
+            # for a passthrough host are piped raw by the controller's
+            # Go TCP proxy after reading SNI (pkg/tcpproxy/tcp.go), and
+            # buildProxyPass forces an https:// upstream for passthrough
+            # backends on the plain-HTTP path (template.go).
+            if value.strip().upper() in ("", "HTTP", "HTTPS", "AUTO_HTTP"):
+                rule = Rule("none", "low",
+                            "no effect under ssl-passthrough (TLS is piped raw by SNI; "
+                            "nginx forces https:// upstream anyway); do NOT translate it "
+                            "into a BackendTLSPolicy -- the TLSRoute alone is the equivalent")
+            else:
+                rule = Rule("partial", "medium",
+                            "ignored for TLS traffic under ssl-passthrough; only shapes "
+                            "the plain-HTTP path, where nginx still forces an https/grpcs "
+                            "upstream; check by hand")
+        if passthrough and short == "ssl-passthrough":
+            rule = Rule("core", "medium",
+                        "TLSRoute (Standard since Gateway API v1.5) on a Passthrough TLS listener. In "
+                        "ingress-nginx it takes effect only with the controller's "
+                        "--enable-ssl-passthrough flag, only for the '/' path, and dials "
+                        "the Service ClusterIP; without the flag nginx terminates TLS and "
+                        "re-encrypts to the backend instead -- check which one production has")
+        if rule.status == "core" and rule.severity == "low":
+            continue  # translates cleanly; not a risk
+        yield short, value, rule
+
+
 def audit_files(paths: Iterable[str]) -> Report:
     report = Report()
     files, report.errors = expand_inputs(paths)
@@ -336,54 +477,32 @@ def audit_files(paths: Iterable[str]) -> Report:
         try:
             docs = list(yaml.safe_load_all(text))
         except yaml.YAMLError as exc:
-            if "{{" in text:
+            if "{{" in text or p.lower().endswith(".gotmpl"):
                 # A Helm / Go template is not YAML until it is rendered.
                 report.skipped.append(_label(p))
             else:
                 report.errors.append(f"{_label(p)}: {_yaml_problem(exc)}")
             continue
         report.read += 1
-        for ing in _ingresses(docs):
-            report.ingresses += 1
-            meta = ing.get("metadata") or {}
-            ann = {str(k)[len(PREFIX):]: str(v)
-                   for k, v in (meta.get("annotations") or {}).items()
-                   if str(k).startswith(PREFIX)}
-            passthrough = ann.get("ssl-passthrough", "").strip().lower() == "true"
-            for short, value in ann.items():
-                rule = _classify(short, value)
-                if passthrough and short == "backend-protocol":
-                    # Verified against ingress-nginx v1.15.1: TLS connections
-                    # for a passthrough host are piped raw by the controller's
-                    # Go TCP proxy after reading SNI (pkg/tcpproxy/tcp.go), and
-                    # buildProxyPass forces an https:// upstream for passthrough
-                    # backends on the plain-HTTP path (template.go).
-                    if value.strip().upper() in ("", "HTTP", "HTTPS", "AUTO_HTTP"):
-                        rule = Rule("none", "low",
-                                    "no effect under ssl-passthrough (TLS is piped raw by SNI; "
-                                    "nginx forces https:// upstream anyway); do NOT translate it "
-                                    "into a BackendTLSPolicy -- the TLSRoute alone is the equivalent")
-                    else:
-                        rule = Rule("partial", "medium",
-                                    "ignored for TLS traffic under ssl-passthrough; only shapes "
-                                    "the plain-HTTP path, where nginx still forces an https/grpcs "
-                                    "upstream; check by hand")
-                if passthrough and short == "ssl-passthrough":
-                    rule = Rule("core", "medium",
-                                "TLSRoute (Standard since Gateway API v1.5) on a Passthrough TLS listener. In "
-                                "ingress-nginx it takes effect only with the controller's "
-                                "--enable-ssl-passthrough flag, only for the '/' path, and dials "
-                                "the Service ClusterIP; without the flag nginx terminates TLS and "
-                                "re-encrypts to the backend instead -- check which one production has")
-                if rule.status == "core" and rule.severity == "low":
-                    continue  # translates cleanly; not a risk
+        blocks = 0
+        for source, place, annotations, owner in _blocks(docs):
+            if source == "ingress":
+                report.ingresses += 1
+                meta = owner.get("metadata") or {}
+                namespace, name = meta.get("namespace", "default"), meta.get("name", "?")
+            else:
+                report.values_blocks += 1
+                namespace, name = "", place
+            blocks += bool(_has_annotations(annotations))
+            for short, value, rule in _audit(annotations, owner):
                 report.findings.append(Finding(
-                    file=_label(p), namespace=meta.get("namespace", "default"),
-                    ingress=meta.get("name", "?"), annotation=short,
-                    value=_one_line(value), status=rule.status,
-                    severity=rule.severity, note=rule.note))
-    report.findings.sort(key=lambda f: (-SEVERITY_ORDER.index(f.severity),
-                                        f.namespace, f.ingress, f.annotation))
+                    file=_label(p), namespace=namespace, ingress=name,
+                    annotation=short, value=_one_line(value), status=rule.status,
+                    severity=rule.severity, note=rule.note, source=source))
+        if not blocks and _names_annotation(text):
+            report.unread.append(_label(p))
+    report.findings.sort(key=lambda f: (-SEVERITY_ORDER.index(f.severity), str(f.namespace),
+                                        str(f.ingress), f.file, f.annotation))
     return report
 
 
@@ -395,8 +514,10 @@ def _listed(items: list[str]) -> list[str]:
 
 
 def render_text(report: Report) -> str:
-    out = [f"trafficlight audit --ingress: {report.ingresses} Ingress object(s) "
-           f"in {len(report.files)} file(s)"]
+    audited = f"{report.ingresses} Ingress object(s)"
+    if report.values_blocks:
+        audited += f" and {report.values_blocks} annotation block(s) in Helm values or other YAML"
+    out = [f"trafficlight audit --ingress: {audited} in {len(report.files)} file(s)"]
     if report.errors:
         out.append(f"  could not read {len(report.errors)} input(s):")
         out += _listed(report.errors)
@@ -405,20 +526,26 @@ def render_text(report: Report) -> str:
                    "are not YAML until rendered, so audit them with "
                    "`helm template <chart> | trafficlight audit --ingress -`:")
         out += _listed(report.skipped)
+    if report.unread:
+        out.append(f"  {len(report.unread)} file(s) name ingress-nginx annotations in a form "
+                   "this audit does not read (a patch, a --set value, a string); check them by hand:")
+        out += _listed(report.unread)
     if not report.findings:
         # Never print an all-clear for inputs that were not read.
         if not report.complete and not report.read:
             out.append("Nothing was audited.")
-        elif not report.complete and not report.ingresses:
+        elif not report.complete and not report.ingresses + report.values_blocks:
             out.append(f"No Ingress objects in the {report.read} file(s) that could be "
                        "read, but the result is incomplete: the inputs listed above "
                        "were not audited.")
         elif not report.complete:
-            out.append(f"No risky annotations in the {report.ingresses} Ingress object(s) "
+            out.append(f"No risky annotations in the {audited} "
                        "that could be read, but the result is incomplete: the inputs "
                        "listed above were not audited.")
-        elif not report.ingresses:
-            out.append("No Ingress objects found.")
+        elif not report.ingresses + report.values_blocks:
+            out.append("No Ingress objects found, and no ingress-nginx annotations, so nothing "
+                       "was checked. If a Helm chart creates your Ingresses, audit "
+                       "`helm template <chart>` or `kubectl get ingress -A -o yaml` instead.")
         else:
             out.append("No annotations that need a migration decision.")
         return "\n".join(out)
@@ -426,12 +553,16 @@ def render_text(report: Report) -> str:
     out.append("  " + "  ".join(f"{s}: {counts[s]}" for s in reversed(SEVERITY_ORDER)))
     out.append("")
     for f in report.findings:
-        out.append(f"[{f.severity.upper():8}] {f.namespace}/{f.ingress}  "
+        where = f"{f.file}: {f.ingress}" if f.source == "values" else f"{f.namespace}/{f.ingress}"
+        out.append(f"[{f.severity.upper():8}] {where}  "
                    f"{f.annotation}={f.value!s}")
         out.append(f"           {f.status}: {f.note}")
     out.append("")
     if not report.complete:
         out.append("Incomplete: the inputs listed above were not audited.")
+    if report.values_blocks:
+        out.append("Helm values are read as written: chart defaults and other values files are "
+                   "not merged in. `helm template` shows the final Ingress.")
     out.append("Static check only: it lists what needs a decision, it does not "
                "prove routing equivalence. Use `trafficlight diff` for that.")
     out.append(f"Gateway API statuses as of {GATEWAY_API_REF}.")
@@ -442,15 +573,16 @@ def render_json(report: Report) -> str:
     return json.dumps({
         "gateway_api": GATEWAY_API_REF, "complete": report.complete,
         "files": report.files, "ingresses": report.ingresses,
+        "values_blocks": report.values_blocks,
         "worst": report.worst(), "errors": report.errors,
-        "skipped": report.skipped,
+        "skipped": report.skipped, "unread": report.unread,
         "findings": [asdict(f) for f in report.findings]}, indent=2)
 
 
 def run(paths: list[str], as_json: bool, gate: str) -> int:
     """Exit 2 if any input could not be read (never pass silently), else 1
-    when a finding is at or above the gate, else 0. Skipped templates are
-    reported but do not change the exit code."""
+    when a finding is at or above the gate, else 0. Skipped templates and
+    unread mentions are reported but do not change the exit code."""
     report = audit_files(paths)
     print(render_json(report) if as_json else render_text(report))
     if report.errors:

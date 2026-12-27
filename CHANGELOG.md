@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.5
+
+`trafficlight audit --ingress` only; `diff` is unchanged.
+
+**A check that passed before can now fail**, because annotations in Helm values
+files are read for the first time.
+
+### Fixed
+
+- Annotations in Helm values files, Argo CD `helm.values` and other YAML outside
+  Ingress objects are audited. 0.2.4 answered "No Ingress objects found" and
+  passed. `*.yaml.gotmpl` files are read too, or listed as skipped.
+- A file that names ingress-nginx annotations in a form the audit cannot read,
+  such as a JSON patch or a `--set` value, is listed and the result is marked
+  incomplete.
+- `rewrite-target: https://new.example/$1` is a 302 redirect, not a path rewrite.
+  It is medium when the rest of the path is kept, or when it goes to one fixed
+  URL, and high when it uses other capture groups. 0.2.4 called every one with a
+  capture group critical and said the app would get the wrong path.
+
+### Added
+
+- JSON output has `values_blocks` and `unread`, and each finding has a `source`
+  (`ingress` or `values`).
+
 ## 0.2.4
 
 ### Fixed

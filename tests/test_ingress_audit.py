@@ -240,3 +240,142 @@ def test_catalogue_covers_every_ingress_nginx_annotation():
 def test_newer_allowlist_name_is_critical(tmp_path):
     p = write(tmp_path, "ip", {"nginx.ingress.kubernetes.io/allowlist-source-range": "10.0.0.0/8"})
     assert by_key(audit_files([p]))["allowlist-source-range"].severity == "critical"
+
+
+# --- an absolute rewrite-target is a redirect --------------------------------
+
+RT = "nginx.ingress.kubernetes.io/rewrite-target"
+
+
+def redirect(tmp_path, target, *paths):
+    import yaml
+    p = tmp_path / "r.yaml"
+    p.write_text(yaml.safe_dump({
+        "kind": "Ingress", "metadata": {"name": "old-url", "annotations": {RT: target}},
+        "spec": {"rules": [{"host": "old.example", "http": {
+            "paths": [{"path": x, "pathType": "ImplementationSpecific"} for x in paths]}}]}}))
+    return by_key(audit_files([str(p)]))["rewrite-target"]
+
+
+def test_redirect_that_keeps_the_path_does_not_block(tmp_path):
+    for target, path in (("https://new.example/$1", "/(.*)"),
+                         ("http://new.example/$1", "/(.*)"),
+                         ("$scheme://new.example/$1", "/(.*)"),
+                         ("https://new.example/docs/$1", "/help/(.*)"),
+                         ("https://new.example/$2", "/app(/|$)(.*)")):
+        f = redirect(tmp_path, target, path)
+        assert (f.severity, "302 redirect" in f.note) == ("medium", True), (target, path)
+
+
+def test_redirect_to_one_fixed_url_is_not_called_a_rewrite(tmp_path):
+    f = redirect(tmp_path, "https://new.example/moved", "/")
+    assert f.severity == "medium" and "RequestRedirect" in f.note
+
+
+def test_redirect_with_other_captures_still_blocks(tmp_path):
+    for target, paths in (("https://new.example/$2/$1", ["/([a-z]+)/(.*)"]),
+                          ("https://new.example/$1", ["/v[0-9]+/(.*)"]),
+                          ("https://new.example/$1", ["/app(/|$)(.*)"]),   # $1 is the slash
+                          ("https://$1.example/", ["/(.*)"]),
+                          ("https://new.example/$1", ["/(.*)", "/x/([0-9]+)"]),
+                          ("https://new.example/$1", [])):
+        assert redirect(tmp_path, target, *paths).severity == "high", (target, paths)
+
+
+def test_path_that_only_contains_a_url_is_still_a_rewrite(tmp_path):
+    assert redirect(tmp_path, "/https://x/$1", "/(.*)").severity == "critical"
+
+
+# --- annotations outside Ingress objects -------------------------------------
+
+VALUES = """\
+ingress:
+  enabled: true
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    nginx.ingress.kubernetes.io/rewrite-target: /$1
+  hosts:
+    - host: shop.example
+      paths: [{path: "/(.*)"}]
+"""
+
+
+def test_helm_values_are_audited(tmp_path, capsys):
+    p = tmp_path / "values.yaml"
+    p.write_text(VALUES)
+    r = audit_files([str(p)])
+    f, = r.findings
+    assert (r.ingresses, r.values_blocks, f.source, f.ingress, f.severity) == \
+        (0, 1, "values", "ingress", "critical")
+    assert main(["audit", "--ingress", str(p)]) == 1
+    assert "values.yaml: ingress" in capsys.readouterr().out
+
+
+def test_values_redirect_uses_the_paths_beside_it(tmp_path):
+    p = tmp_path / "values.yaml"
+    p.write_text(VALUES.replace(": /$1", ": https://new.example/$1"))
+    assert by_key(audit_files([str(p)]))["rewrite-target"].severity == "medium"
+
+
+def test_values_inside_argocd_applications(tmp_path):
+    p = tmp_path / "app.yaml"
+    body = "".join("        " + line + "\n" for line in VALUES.splitlines())
+    p.write_text("kind: Application\nspec:\n  source:\n    helm:\n      values: |\n" + body)
+    f, = audit_files([str(p)]).findings
+    assert f.ingress == "spec.source.helm.values.ingress"
+
+
+def test_ingress_inside_values_is_an_ingress(tmp_path):
+    p = tmp_path / "values.yaml"
+    p.write_text("extraObjects:\n  - kind: Ingress\n    metadata:\n      name: extra\n"
+                 "      annotations: {nginx.ingress.kubernetes.io/server-snippet: x}\n")
+    r = audit_files([str(p)])
+    assert (r.ingresses, r.values_blocks, r.findings[0].ingress) == (1, 0, "extra")
+
+
+def test_kind_in_an_allow_list_is_not_an_ingress(tmp_path):
+    p = tmp_path / "project.yaml"
+    p.write_text("kind: AppProject\nspec:\n  allowed:\n    - {group: networking.k8s.io, kind: Ingress}\n")
+    assert audit_files([str(p)]).ingresses == 0
+
+
+def test_aliases_and_cycles_are_safe(tmp_path):
+    p = tmp_path / "values.yaml"
+    p.write_text("common: &c\n  nginx.ingress.kubernetes.io/server-snippet: x\n"
+                 "a: {annotations: *c}\nb: {annotations: *c}\nloop: &l\n  self: *l\n")
+    assert {f.ingress for f in audit_files([str(p)]).findings} == {"common", "a", "b"}
+
+
+def test_gotmpl_values_in_a_folder_are_read_or_listed(tmp_path):
+    (tmp_path / "a.yaml.gotmpl").write_text(VALUES)
+    (tmp_path / "b.yaml.gotmpl").write_text("{{ if .x }}\n" + VALUES + "{{ end }}\n")
+    (tmp_path / "c.yaml.gotmpl").write_text("a: [\n")   # not YAML until rendered
+    r = audit_files([str(tmp_path)])
+    assert (r.values_blocks, len(r.skipped), r.errors) == (1, 2, [])
+    assert not r.complete
+
+
+def test_annotations_in_an_unread_form_are_never_an_all_clear(tmp_path, capsys):
+    for text in ("- op: add\n  path: /metadata/annotations/nginx.ingress.kubernetes.io~1rewrite-target\n  value: /$1\n",
+                 "set:\n  - name: ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/rewrite-target\n    value: /$1\n"):
+        p = tmp_path / "patch.yaml"
+        p.write_text(text)
+        r = audit_files([str(p)])
+        assert r.unread and not r.complete
+        assert main(["audit", "--ingress", str(p)]) == 0
+        out = capsys.readouterr().out
+        assert "check them by hand" in out and "incomplete" in out
+
+
+def test_commented_annotations_are_ignored(tmp_path):
+    p = tmp_path / "values.yaml"
+    p.write_text("ingress:\n  # nginx.ingress.kubernetes.io/rewrite-target: /$1\n  enabled: false\n")
+    r = audit_files([str(p)])
+    assert r.complete and not r.findings
+
+
+def test_nothing_found_says_nothing_was_checked(tmp_path, capsys):
+    p = tmp_path / "svc.yaml"
+    p.write_text("kind: Service\n")
+    assert main(["audit", "--ingress", str(p)]) == 0
+    assert "nothing was checked" in capsys.readouterr().out
