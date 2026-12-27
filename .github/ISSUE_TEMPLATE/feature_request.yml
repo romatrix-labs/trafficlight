@@ -1,0 +1,14 @@
+name: Idea or question
+description: Something you need, or a migration you are working on.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation matters more to us than the solution. This issue is public, so leave out internal names.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you handle it today?

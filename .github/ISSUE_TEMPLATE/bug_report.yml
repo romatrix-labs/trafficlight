@@ -1,0 +1,64 @@
+name: Wrong or missing result
+description: Trafficlight crashed, reported a difference that is not there, or was unclear.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** Before you paste a config, remove passwords, tokens, internal hostnames and IP addresses. Replacing them with names like `app.example.com` is fine.
+
+        Did Trafficlight say "no divergences" for a change that does alter who can reach something? Please report that privately instead: see the [security policy](https://github.com/romatrix-labs/trafficlight/blob/main/SECURITY.md).
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong?
+      options:
+        - It missed a change
+        - It reported a change that is not real
+        - It could not read my config
+        - It crashed
+        - The report was hard to understand
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: before
+    attributes:
+      label: Config before
+      description: The smallest config that still shows the problem.
+      render: nginx
+  - type: textarea
+    id: after
+    attributes:
+      label: Config after
+      description: Only for `trafficlight diff`.
+      render: nginx
+  - type: textarea
+    id: output
+    attributes:
+      label: Command and output
+      description: The full command you ran and everything it printed.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      description: If you can, name one request and where nginx really sends it.
+      placeholder: GET /old/page should now redirect to /new/page
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Trafficlight version
+      description: Shown by `pip show nginx-trafficlight`
+      placeholder: 0.2.3
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: nginx version, Python version and operating system
+      placeholder: nginx 1.28.3, Python 3.12, Ubuntu 24.04
